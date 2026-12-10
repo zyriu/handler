@@ -1,56 +1,77 @@
 # Handler
 
-Handler is a Something Need Doing (SND) macro for Final Fantasy XIV. It schedules ocean fishing and two Gold Saucer GATEs, Air Force One and Any Way the Wind Blows. Between those events, it collects retainer ventures, runs HeyKupo’s Heaven-on-High (HoH) hoard routine when time allows, and takes breaks.
+Handler is a Something Need Doing (SND) macro for Final Fantasy XIV. Choose a session’s activities in SND’s macro settings. Handler can run two Gold Saucer GATEs (Air Force One and Any Way the Wind Blows), board ocean fishing voyages, collect retainer ventures, and farm Heaven-on-High (HoH) hoards.
 
 ## Install
 
 1. In SND, import the [Handler launcher](https://github.com/zyriu/handler/blob/main/Handler.lua). SND loads the modules listed in its metadata before running the launcher. If you are upgrading, stop the old macro before starting Handler.
-2. Configure AutoHook, AutoRetainer, Saucy, Lifestream, and vnavmesh as described below. Start Handler while idle inside your preferred inn. Stop the macro normally in SND to generate the session report.
+2. Under **Activities**, check the activities you want and set their priorities. Configure the plugins those activities use. Start idle inside your preferred inn when fishing or collecting retainers. A GATEs-only or HoH-only session can start elsewhere while idle.
+3. If the macro is named `Handler`, use `/snd run Handler` to start and `/snd stop Handler` to stop and print the session report.
 
-If you use a fork, point the nine Handler dependency URLs in `Handler.lua` to your fork and branch, then import that launcher into SND. Keep the HeyKupo dependency pinned to v1.4.5.
+If you use a fork, point the dependency URLs in `Handler.lua` to your fork and branch, then import that launcher into SND.
 
 If you subsequently edit a module on GitHub, make sure SND reloads the updated dependency (refresh/reload its GitHub macro/dependency cache as appropriate for your installed SND version). Changes on GitHub are not applied to a currently running session. For a stable release, pin your module URLs to the same Git tag or commit instead of `main`.
 
+## Session priorities
+
+Priority **1** is highest. Defaults and ties follow this order: GATEs, ocean fishing, retainers, HoH. Handler reads settings at startup and prints the activity order. A missing plugin skips the affected activities for that session.
+
+When two event windows overlap, the higher-ranked activity gets the next departure. If fishing is open and a higher-ranked GATE is still in the future, Handler can board and finish the voyage. Each time the character becomes free, Handler checks the windows again. An always-ready HoH ranked first can occupy the whole session.
+
+Lower-ranked HoH attempts and retainer visits must fit before higher-ranked events, including travel and the safety buffer. Sixth Sense uses its own, longer time estimate. Pending breaks run between activities when they fit. Enable breaks and achievement tracking independently in the macro settings.
+
 ## Required configuration
 
-- AutoHook: full-auto ocean fishing configured to return to your preferred inn. Disable any conflicting external scheduling. The scheduler enables AutoHook for the trip and disables it afterward.
-- AutoRetainer: selected retainers ready for ventures, multi-mode disabled, close the retainer list and disable the plugin after processing; avoid waiting for retainers due within five minutes.
+- Ocean fishing requires AutoHook, Lifestream, and vnavmesh. Configure AutoHook's full-auto ocean fishing to return to your preferred inn and disable conflicting external scheduling. The scheduler enables AutoHook for the trip and disables it afterward.
+- If AutoRetainer is loaded, disable multi-mode for every Handler session. For retainer visits, select the retainers to process, configure AutoRetainer to close the list and disable itself afterward, and turn off waiting for retainers due within five minutes.
 - Saucy: MappingTheRealm installed, Air Force One enabled, Any Way the Wind Blows with automatic movement enabled, Slice Is Right disabled, **Wait Between GATEs** selected, and its retainer bell trips disabled. Handler also requests Idle mode before starting Saucy.
 - Set Lifestream’s inn shortcut to the same inn where you start Handler. Handler uses it to return for retainer visits and ocean fishing.
 - For HoH, prepare a floor 11 save and matching gearset, enable vnavmesh, and select the save in the launcher's `SaveSlot` setting. Each call to the HoH routine runs one attempt.
-- Begin with supervised tests of each activity. Use the switches in `config.lua` if necessary. Plugin versions and reflection interfaces can change.
+- Begin with supervised tests of each activity. Select one activity in SND to test it on its own. Plugin versions and reflection interfaces can change.
 
 ## Files
 
 | File | Purpose |
 | --- | --- |
 | `Handler.lua` | SND metadata, callbacks, launcher |
-| `config.lua` | Feature switches and timing budgets |
+| `config.lua` | Fallback settings, travel times, and activity duration estimates |
 | `core.lua` | Shared helpers, plugin interfaces, navigation, sound |
 | `stats.lua` | Activity counters, Quick Exploration count, session report |
+| `achievements.lua` | Modular achievement progress reader, Hoard/Tank goal tracking, job selector |
 | `breaks.lua` | Break intervals, durations, and resumption after interruptions |
 | `retainers.lua` | Bell and AutoRetainer handoff |
 | `fishing.lua` | Ocean-fishing scheduling and AutoHook handoff |
 | `gates.lua` | Saucy prediction, scheduling, runner and observed phase tracking |
-| `hoh.lua` | Pinned upstream source integration, one-attempt rule, quiet mode, result hook |
+| `hoh.lua` | Heaven-on-High entry, hoard search, exit, and result tracking |
 | `scheduler.lua` | Startup, priority loop, cleanup |
 
 ## Session report
 
-Normal SND stop calls `OnStop()`. Handler prints a concise summary to game chat, writes the detailed output to Dalamud's log (`/xllog`), and attempts to save a timestamped `Handler-YYYYMMDD-HHMMSS.txt` under SND's plugin configuration directory.
+When you stop Handler normally in SND, it prints the session report in game chat and logs a copy to Dalamud's log (`/xllog`).
 
 The report includes elapsed time, GATE entries and finishes, fishing trips boarded and returned, HoH attempts and hoards per hour, and time on break. GATE and fishing totals reflect observed participation and return.
 
-**Quick Explorations completed** counts each retainer separately. Handler checks AutoRetainer at startup, at bell visits, periodically between activities, and on stop. A Quick Exploration counts when its timer has expired and the retainer is observed idle or on a new assignment. A venture already waiting at startup counts when collected during the run. If retainer data is unavailable, the report labels the count as partial or unavailable. A crash or forced termination may prevent the report from being written.
+**Quick Explorations completed** counts each retainer separately. With Retainers selected, Handler checks AutoRetainer at startup, at bell visits, periodically between activities, and on stop. A Quick Exploration counts when its timer has expired and the retainer is observed idle or on a new assignment. A venture already waiting at startup counts when collected during the run. If retainer data is unavailable, the report labels the count as partial or unavailable. A crash or forced termination may prevent the report from being written.
+
+## Achievement tracking
+
+Select achievement trackers in SND’s **Achievements** settings. Their target tiers and tank gearsets are configurable in `config.lua`.
+
+- **`EnableHoardAchievements`**: checks *For the Hoard* (up to `HoardTargetTier`, default `VII` / 30,000) and optionally *The Trouble with Buried* (`I`–`II`, controlled by `RequireSixthSense`). If all configured Hoard achievements are complete, Handler notifies you and disables HoH for the session.
+- **`EnableTankAchievements`**: checks *But Somebody's Gotta Do It* (`PLD`/`WAR`/`DRK`, controlled by `IncludeLegacyTankMounts`; Gunbreaker has no legacy achievement) and *Tank You, \<Job\>* (`PLD`/`WAR`/`DRK`/`GNB` up to `TankTargetTier`, default `VI` / 900). Picks the next incomplete tank job in `TankJobPriority` order, exposes `Handler.GetTankGoal()` and `Handler.SwitchToTankJob(job)` (using `TankGearsets`) for AutoDuty integration, and prompts you once all configured tank achievements are complete.
+
+On startup, Handler queries achievement progress via SND 15.16+'s native `Player.Achievements` API (completely headless, no `/achievements` window needed), falling back to `FFXIVClientStructs` (opening `/achievements` once if not yet loaded) on older SND builds. If the fallback cannot bind on a given client patch, Handler logs a diagnostic dump to `/xllog` and `Handler-ach-diag.txt` without aborting other activities.
 
 ## HoH integration
 
-The original source is loaded as an SND dependency, and the integration reads the matching v1.4.5 source from SND's dependency cache to apply exact-once replacements in memory. No upstream file is modified. `Runs` is hard-coded to one in the patched source. `QuietHoH` in `config.lua` suppresses routine output (including individual progress messages); errors still propagate. The result hook counts actual `taken` outcomes, not merely visits. Existing HoH data files and achievement tracking remain intact.
+Handler includes an editable copy of HeyKupo’s v1.4.5 hoard routine in `hoh.lua`. SND loads it from the same repository as the other Handler modules. When upgrading from the version with a separate HeyKupo dependency, re-import the updated `Handler.lua` launcher so SND picks up its new dependency list.
 
-If startup reports that the pinned source could not be located or patched, download the original [v1.4.5 hoh_hoard.lua](https://raw.githubusercontent.com/HeyKupo/GetItDoneKupo/v1.4.5/HoH/hoh_hoard.lua) and place it in the SND plugin configuration folder as `Handler-hoh-v1.4.5.lua`. The integration checks that local path first. HoH is disabled for that session on patch failure (the other activities can continue); it does not call the unpatched 100-run default. Restart Handler after correcting the source.
+HoH initializes on first use and reuses its setup across entries. Each entry records its result before leaving the floor. Handler checks priorities and breaks after every exit and can immediately choose HoH again. Routine totals appear in the final Handler report. The persistent tally is saved per result, and `RecordSpots` enables detailed floor data collection. Edit `HoHActionDelays` in `config.lua` to tune the pauses before selecting the entry option, choosing a save, confirming entry, and using Intuition. Set `QuietHoH` to `false` for routine progress messages. Edit `Interval()` and `Duration()` in `breaks.lua` to change how often Handler rests between activities and for how long.
 
 ## Limitations
 
 Internal plugin APIs and some SND configuration/cache behavior have not been verified in a running game client. Time budgets are estimates. FFXIV unattended gameplay automation may violate the game's terms; timing changes do not establish any protection against account action.
 
-Upstream HoH credit: HeyKupo, [GetItDoneKupo / HoH v1.4.5](https://github.com/HeyKupo/GetItDoneKupo/tree/v1.4.5/HoH). GATE prediction follows [Saucy](https://github.com/PunishXIV/Saucy)'s timeline logic. The archive contains integration code only, not upstream plugin binaries or a redistributed copy of the HoH source.
+The HoH routine is adapted from HeyKupo’s MIT-licensed script. The license is included in `hoh.lua`. [GetItDoneKupo v1.4.5](https://github.com/HeyKupo/GetItDoneKupo/tree/v1.4.5/HoH)
+
+GATE prediction follows [Saucy](https://github.com/PunishXIV/Saucy)'s timeline logic.

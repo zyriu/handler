@@ -63,11 +63,14 @@ end
 function N.InitializeInterfaces()
     luanet.load_assembly("Dalamud")
     N.ConditionFlag = assert(luanet.import_type("Dalamud.Game.ClientState.Conditions.ConditionFlag"))
+    if N.plugins.saucy then
+        N.GateType = N.FindType("Saucy.GoldSaucerGateRunner", not C.EnableGates)
+        N.GateRunningProperty = N.GateType and N.GateType:GetProperty("IsRunning")
+    end
     if C.EnableGates then
-        N.GateType = N.FindType("Saucy.GoldSaucerGateRunner")
         N.GateStart = assert(N.GateType:GetMethod("Start"))
         N.GateStop = assert(N.GateType:GetMethod("Stop"))
-        N.GateRunningProperty = assert(N.GateType:GetProperty("IsRunning"))
+        assert(N.GateRunningProperty, "Saucy GATE status unavailable")
         N.GateStatusProperty = assert(N.GateType:GetProperty("Status"))
         -- Optional: track actual runner phases instead of localized status text.
         local ok, field = pcall(function()
@@ -78,6 +81,7 @@ function N.InitializeInterfaces()
         if ok then N.GatePhaseField = field end
     end
     -- Watch for trips started outside Handler even when scheduled fishing is disabled.
+    if not N.plugins.autohook then return end
     local ocean = N.FindType("AutoHook.Modules.Ocean.OceanTripService", not C.EnableFishing)
     N.OceanRunningProperty = ocean and ocean:GetProperty("Running")
     if C.EnableFishing then
@@ -112,7 +116,12 @@ end
 function N.RetainersReady()
     return IPC.AutoRetainer.AreAnyRetainersAvailableForCurrentChara()
 end
-function N.ARBusy() return IPC.AutoRetainer.IsBusy() end
+function N.ARBusy()
+    return N.plugins.autoretainer and IPC.AutoRetainer.IsBusy()
+end
+function N.TravelBusy()
+    return N.plugins.lifestream and IPC.Lifestream.IsBusy()
+end
 function N.BellOpen() return Addons.GetAddon("RetainerList").Ready end
 function N.BellOccupied() return Svc.Condition[N.ConditionFlag.OccupiedSummoningBell] end
 function N.BellSessionActive() return N.BellOpen() or N.BellOccupied() or N.ARBusy() end

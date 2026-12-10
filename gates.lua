@@ -28,51 +28,44 @@ end
 function N.GateEntryDuration(name)
     return name=="AirForceOne" and C.AirForceEntry or C.WindEntry
 end
-function N.MakeGatePlan(now,slot,name,fishBy,travel)
-    local approach=C.GateApproach
-    local entryDeadline=slot+N.GateEntryDuration(name)-30
-    local hardLatest=entryDeadline-travel-approach-C.SafetyBuffer
-    if now>hardLatest then return nil end
-    local readyAt=slot-travel-approach
-    local latest=hardLatest
-    local fishFinishBy=fishBy-C.InnTravelBudget-C.SafetyBuffer
-    if name=="WindBlows" then
-        readyAt=slot-travel-approach-C.WindLead
-        latest=math.min(hardLatest,readyAt)
-        if slot+C.WindEntry+C.WindDuration>fishFinishBy then return nil end
-    else
-        latest=math.min(hardLatest,fishFinishBy-C.AirForceDuration-travel-approach)
-        if math.max(slot,now+travel+approach)+C.AirForceDuration>fishFinishBy then return nil end
-        if now>latest then return nil end
-    end
-    if latest<readyAt then return nil end
-    return {Slot=slot,Name=name,ReadyAt=readyAt,Latest=latest,HardLatest=hardLatest}
+function N.MakeGatePlan(now, slot, name, travel)
+    local latest = slot + N.GateEntryDuration(name) - 30 - travel - C.GateApproach - C.SafetyBuffer
+    if now > latest then return nil end
+    local approach = C.GateApproach + (name == "WindBlows" and C.WindLead or 0)
+    return {
+        Slot = slot, Name = name, Latest = latest,
+        ReadyAt = slot - travel - approach,
+        ReserveAt = slot - C.SaucerTravel - approach,
+    }
 end
-function N.NextGate(now,fishBy)
+
+function N.NextGate(now)
     if not C.EnableGates then return nil end
-    local slot=math.floor(now/1200)*1200
-    local travel=N.AtGoldSaucer() and 0 or C.SaucerTravel
-    for i=0,12 do
-        local candidate=slot+i*1200
-        local name=N.PredictGate(candidate)
-        if candidate>S.lastGate and N.SupportedGate(name) then
-            local plan=N.MakeGatePlan(now,candidate,name,fishBy,travel)
-            if plan then
-                local outside=N.MakeGatePlan(now,candidate,name,fishBy,C.SaucerTravel)
-                plan.OutsideDeadline=outside and outside.Latest or -math.huge
-                return plan
-            end
+    local slot = math.floor(now / 1200) * 1200
+    local travel = N.AtGoldSaucer() and 0 or C.SaucerTravel
+    for i = 0, 12 do
+        local candidate = slot + i * 1200
+        local name = N.PredictGate(candidate)
+        if candidate > S.lastGate and N.SupportedGate(name) then
+            local plan = N.MakeGatePlan(now, candidate, name, travel)
+            if plan then return plan end
         end
     end
-    return nil
 end
+
 function N.LogGatePlan(plan)
     local key=plan and (plan.Name..":"..plan.Slot) or "None"
     if key==S.previousGatePlan then return end
     S.previousGatePlan=key
     if plan then
         N.Log("Next GATE: "..plan.Name.." at "..N.FormatTime(plan.Slot).." | Departure by "..N.FormatTime(plan.Latest))
-    elseif C.EnableGates then N.Log("No eligible GATE before fishing deadline") end
+    elseif C.EnableGates then N.Log("No upcoming supported GATE") end
+end
+
+function N.PlanGate(now)
+    local plan = N.NextGate(now)
+    N.LogGatePlan(plan)
+    return plan
 end
 function N.ConfigureSaucyIdle()
     local plugin=N.FindType("Saucy.Saucy")

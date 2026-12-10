@@ -3,13 +3,19 @@ local N=Handler
 local C=N.CFG
 local S=N.state
 
+function N.OnChatMessage()
+    local msg = TriggerData and TriggerData.message
+    if S.activity == "HoH" and N.OnHoHChat then N.OnHoHChat(msg) end
+    if N.OnAchievementChat then N.OnAchievementChat(msg) end
+end
+
 function N.Stop()
     if not S.started then pcall(N.RestoreSound); return end
     if S.ownsGate then pcall(function() if N.GateRunning() then N.GateStop:Invoke(nil,nil) end end) end
     if C.EnableFishing then
         pcall(function() if not N.FishingRunning() then IPC.AutoHook.SetPluginState(false) end end)
     end
-    if S.activity=="HoH" and HoH_OnStop~=nil then pcall(HoH_OnStop) end
+    if S.activity=="HoH" and N.StopHoH then pcall(N.StopHoH) end
     if S.ownsAR then
         -- Never abort an active venture processing action during shutdown.
         pcall(function() if not N.ARBusy() then Svc.Commands:ProcessCommand("/autoretainer d") end end)
@@ -29,64 +35,140 @@ function N.Stop()
     N.LogOnly("Scheduler stopped")
 end
 
+
+-- This order breaks ties and supplies the default ranks.
+local activities = {
+    { key = "Gates", label = "GATEs", plugins = {"Saucy", "MappingTheRealm", "vnavmesh"},
+      plan = N.PlanGate, run = N.RunGate },
+    { key = "Fishing", label = "Ocean Fishing", plugins = {"AutoHook", "Lifestream", "vnavmesh"}, plan = N.PlanFishing,
+      run = function(plan) N.RunFishing(plan.Slot) end },
+    { key = "Retainers", label = "Retainers", plugins = {"AutoRetainer", "Lifestream", "vnavmesh"},
+      plan = N.PlanRetainers, run = N.RunRetainers },
+    { key = "HoH", label = "HoH", plugins = {"vnavmesh"}, plan = N.PlanHoH, run = N.RunHoH },
+}
+
+local function SessionActivities()
+    local ordered = {}
+    for position, activity in ipairs(activities) do
+        local key = "Enable" .. activity.key
+        C[key] = N.ReadSessionToggle(key, C[key])
+        if C[key] then
+            activity.priority = N.ReadPriority(activity.key .. "Priority", position)
+            activity.order = position
+            ordered[#ordered + 1] = activity
+        end
+    end
+    table.sort(ordered, function(a, b)
+        if a.priority == b.priority then return a.order < b.order end
+        return a.priority < b.priority
+    end)
+    for _, key in ipairs({"EnableBreaks", "EnableHoardAchievements", "EnableTankAchievements", "SixthSense"}) do
+        C[key] = N.ReadSessionToggle(key, C[key] or false)
+    end
+    return ordered
+end
+
+local function CheckPlugins(ordered)
+    N.plugins = {}
+    for plugin in luanet.each(Svc.PluginInterface.InstalledPlugins) do
+        if plugin.IsLoaded then N.plugins[tostring(plugin.InternalName):lower()] = true end
+    end
+    for _, activity in ipairs(ordered) do
+        for _, name in ipairs(activity.plugins) do
+            if not N.plugins[name:lower()] then
+                C["Enable" .. activity.key] = false
+                N.Log(activity.label .. " disabled for this session. Missing plugin: " .. name)
+                break
+            end
+        end
+    end
+end
+
+local rest = { run = N.TakeBreak }
+local function BreakFits(now, deadline)
+    return C.EnableBreaks and N.breakState.pending and now + N.breakState.pending + C.SafetyBuffer <= deadline
+end
+
+-- Timed events compete when ready. Filler must finish before the next higher-ranked departure.
+function N.ChooseActivity(ordered, now)
+    local reserveAt, readyAt = math.huge, math.huge
+    local enabled = false
+    for _, activity in ipairs(ordered) do
+        if C["Enable" .. activity.key] then
+            enabled = true
+            local plan = activity.plan(now)
+            if plan then
+                if plan.ReadyAt then
+                    if now >= plan.ReadyAt then return activity, plan end
+                    reserveAt = math.min(reserveAt, plan.ReserveAt)
+                    readyAt = math.min(readyAt, plan.ReadyAt)
+                elseif now + plan.Duration + C.SafetyBuffer <= reserveAt then
+                    if BreakFits(now, readyAt) then return rest end
+                    return activity, plan
+                end
+            end
+        end
+    end
+    if enabled and BreakFits(now, readyAt) then return rest end
+    return nil, nil, enabled
+end
+
 function N.Start()
+    local ordered = SessionActivities()
+    if #ordered == 0 then
+        N.Log("No activities selected. Select activities in Handler settings.")
+        return
+    end
+    CheckPlugins(ordered)
+    N.InitializeHoH()
+    local names = {}
+    for _, activity in ipairs(ordered) do
+        if C["Enable" .. activity.key] then names[#names + 1] = activity.label end
+    end
+    if #names == 0 then N.Log("No selected activities are available."); return end
+
     N.InitializeInterfaces()
-    assert(N.Free(),"Start Handler while idle inside your inn")
-    if C.EnableFishing then assert(not N.FishingRunning(),"AutoHook already running a trip") end
-    assert(not N.GateRunning(),"Saucy GATE runner already active")
-    assert(not N.ARBusy(),"AutoRetainer already busy")
-    assert(not IPC.AutoRetainer.GetMultiModeEnabled(),"Disable AutoRetainer multi-mode")
-    N.VerifyInn()
+    assert(N.Free(), "Start Handler while idle")
+    assert(not N.FishingRunning(), "AutoHook already running a trip")
+    assert(not N.GateRunning(), "Saucy GATE runner already active")
+    assert(not N.ARBusy(), "AutoRetainer already busy")
+    if N.plugins.autoretainer then
+        assert(not IPC.AutoRetainer.GetMultiModeEnabled(), "Disable AutoRetainer multi-mode")
+    end
+    if C.EnableFishing or C.EnableRetainers then N.VerifyInn() end
     N.ResetStats()
     N.SampleQuickExplorations()
-    local nextRetainerSample=os.time()+30
-    N.InitializeHoH()
+    local nextRetainerSample = os.time() + 30
+    N.InitializeAchievements()
     if C.EnableFishing then IPC.AutoHook.SetPluginState(false) end
-    S.started=true
+    S.started = true
     N.MuteGame()
-    N.Log("Handler v"..N.VERSION.." started")
-    N.Log("Inn territory: "..S.innTerritory)
-    N.Log("Next fishing: "..N.FormatTime(N.NextFishing(os.time())))
+    N.Log("Handler v" .. N.VERSION .. " priority: " .. table.concat(names, " > "))
     N.InitBreaks()
+
     while true do
-        local now=os.time()
-        if now>=nextRetainerSample then
+        local now = os.time()
+        if C.EnableRetainers and now >= nextRetainerSample then
             N.SampleQuickExplorations()
-            nextRetainerSample=now+30
+            nextRetainerSample = now + 30
         end
-        local fish=N.NextFishing(now)
-        local fishBy=fish+C.FishingEnableBy
-        local innTravel=N.AtInn() and 0 or C.InnTravelBudget
-        local fishDeparture=fishBy-innTravel-C.SafetyBuffer
-        local gate=N.NextGate(now,fishBy)
-        N.LogGatePlan(gate)
-        local gateDeadline=gate and gate.OutsideDeadline or math.huge
-        local retainerFinish=now+innTravel+C.RetainerBudget+C.SafetyBuffer
-        local hohTravel=N.Territory()==N.RUBY_SEA and 0 or C.HoHTravelBudget
-        local hohFinish=now+hohTravel+C.HoHRunBudget+C.SafetyBuffer
-        local hohDeadline=math.min(fishBy-C.InnTravelBudget,gateDeadline)
-        local breakDeadline=math.min(fishDeparture,gate and gate.Latest or math.huge)-C.SafetyBuffer
-        local B=N.breakState
-        if not N.Free() or IPC.Lifestream.IsBusy() or N.ARBusy() or N.FishingRunning() or N.GateRunning() then
+        if not N.Free() or N.TravelBusy() or N.ARBusy() or N.FishingRunning() or N.GateRunning() then
             N.Sleep(C.PollInterval)
-        elseif C.EnableFishing and now>=fishDeparture then
-            N.RunTimed(N.RunFishing,fish)
-        elseif gate and now>=gate.Latest and now>=gate.ReadyAt then
-            N.RunTimed(N.RunGate,gate)
-        elseif C.EnableRetainers and now>=S.retainerRetryAt and retainerFinish<=math.min(fishBy,gateDeadline) and N.RetainersReady() then
-            N.RunTimed(N.RunRetainers)
-        elseif C.EnableFishing and now>=fish and not gate then
-            N.RunTimed(N.RunFishing,fish)
-        elseif C.EnableBreaks and B.pending and now+B.pending<=breakDeadline then
-            N.TakeBreak()
-        elseif C.EnableHoH and hohFinish<=hohDeadline then
-            N.RunTimed(N.RunHoH)
-        elseif gate and now>=gate.ReadyAt then
-            N.RunTimed(N.RunGate,gate)
-        elseif C.EnableFishing and now>=fish then
-            N.RunTimed(N.RunFishing,fish)
+        elseif next(N.achievements.pendingRefresh) then
+            N.ProcessPendingAchievementRefreshes()
         else
-            N.Sleep(C.PollInterval)
+            local activity, plan, enabled = N.ChooseActivity(ordered, now)
+            if activity == rest then
+                N.TakeBreak()
+            elseif activity then
+                N.RunTimed(activity.run, plan)
+            elseif enabled then
+                N.Sleep(C.PollInterval)
+            else
+                N.Log("All selected activities have finished.")
+                N.Stop()
+                return
+            end
         end
     end
 end

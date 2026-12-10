@@ -47,6 +47,12 @@ local function ApproachBell()
     N.Sleep(0.5)
 end
 
+function N.PlanRetainers(now)
+    if now < S.retainerRetryAt or not N.RetainersReady() then return nil end
+    local travel = N.AtInn() and 0 or C.InnTravelBudget
+    return { Duration = travel + C.RetainerBudget }
+end
+
 function N.RunRetainers()
     S.activity="Retainers"
     N.SampleQuickExplorations()

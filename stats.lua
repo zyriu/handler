@@ -9,10 +9,13 @@ function N.ResetStats()
         previousRetainerTasks=nil, retainerCountPartial=false,
         breaks=0, breakSeconds=0, reported=false }
 end
-function N.RecordHoHResult(result, died)
+function N.RecordHoHResult(result, died, sixthSense)
     local s=N.stats
     s.hohRuns=s.hohRuns+1
-    if result=="taken" then s.hohFound=s.hohFound+1 end
+    if result=="taken" then
+        s.hohFound=s.hohFound+1
+        if N.NoteHoardFound then N.NoteHoardFound(sixthSense) end
+    end
     if died then s.hohDeaths=s.hohDeaths+1 end
 end
 local function ReadRetainerTasks()
@@ -30,6 +33,7 @@ local function ReadRetainerTasks()
 end
 
 function N.SampleQuickExplorations()
+    if not N.CFG.EnableRetainers then return end
     local s=N.stats
     local ok,tasks=pcall(ReadRetainerTasks)
     if not ok then
@@ -58,7 +62,7 @@ function N.Report()
     s.reported=true
     local elapsed=math.max(0,os.time()-s.start)
     N.SampleQuickExplorations()
-    local quickCount="unavailable"
+    local quickCount=N.CFG.EnableRetainers and "unavailable" or "tracking disabled"
     if s.previousRetainerTasks then
         quickCount=tostring(s.quickExplorations)
         if s.retainerCountPartial then quickCount=quickCount.." (partial count)" end
@@ -74,14 +78,11 @@ function N.Report()
         string.format("HoH: %d hoards / %d resolved runs (%.1f%%), %.1f hoards/h overall",s.hohFound,s.hohRuns,rate,perHour),
         string.format("Breaks: %d, time %s",s.breaks,Duration(s.breakSeconds))
     }
+    if N.AchievementReportLines then
+        for _,line in ipairs(N.AchievementReportLines()) do lines[#lines+1]=line end
+    end
     lines[#lines+1]="GATE/fishing completion counts measure observed participation and return, not guaranteed rewards."
-    local path
-    local ok,err=pcall(function()
-        path=Svc.PluginInterface.ConfigDirectory.FullName.."\\Handler-"..os.date("%Y%m%d-%H%M%S")..".txt"
-        local f=assert(io.open(path,"w")); f:write(table.concat(lines,"\n"),"\n"); f:close()
-    end)
     for _,line in ipairs(lines) do pcall(N.LogOnly,line) end
-    if ok then lines[#lines+1]="Full report: "..path else N.LogOnly("Report file unavailable: "..tostring(err)) end
     -- Direct chat printing avoids reliance on yields during OnStop.
     for _,line in ipairs(lines) do pcall(function() Svc.Chat:Print("[Handler] "..line) end) end
 end

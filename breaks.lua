@@ -36,7 +36,7 @@ function N.TakeBreak()
     local finish=started+B.pending
     S.breakStarted=started
     while os.time()<finish do
-        if not N.Free() or N.ARBusy() or N.BellOccupied() or IPC.Lifestream.IsBusy() or N.FishingRunning() or N.GateRunning() then
+        if not N.Free() or N.ARBusy() or N.BellOccupied() or N.TravelBusy() or N.FishingRunning() or N.GateRunning() then
             N.stats.breakSeconds=N.stats.breakSeconds+math.max(0,os.time()-started)
             S.breakStarted=nil
             B.pending=math.max(1,finish-os.time())

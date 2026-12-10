@@ -9,6 +9,12 @@ function N.NextFishing(now)
     if slot<=S.lastFishing or now>=slot+C.FishingLatest then slot=slot+7200 end
     return slot
 end
+function N.PlanFishing(now)
+    local travel = N.AtInn() and 0 or C.InnTravelBudget
+    local slot = N.NextFishing(now + travel)
+    return { Slot = slot, ReadyAt = slot - travel, ReserveAt = slot - C.InnTravelBudget }
+end
+
 function N.RunFishing(slot)
     S.activity="Fishing"
     S.lastFishing=slot
