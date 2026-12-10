@@ -1,7 +1,7 @@
 --[=====[
 [[SND Metadata]]
 author: Handler
-version: 0.2.0
+version: 0.2.1
 description: Modular ocean fishing, GATEs, retainers and HoH scheduler
 plugin_dependencies: []
 dependencies:
@@ -21,49 +21,26 @@ configs:
     description: Run GATEs this session.
     type: bool
     default: true
-  GatesPriority:
-    section: Activities
-    description: Priority for GATEs (1 is highest).
-    type: int
-    default: 1
-    min: 1
-    max: 9
   EnableFishing:
     section: Activities
     description: Run ocean fishing this session.
     type: bool
     default: true
-  FishingPriority:
-    section: Activities
-    description: Priority for ocean fishing (1 is highest).
-    type: int
-    default: 2
-    min: 1
-    max: 9
   EnableRetainers:
     section: Activities
     description: Run retainer ventures this session.
     type: bool
     default: true
-  RetainersPriority:
-    section: Activities
-    description: Priority for retainer ventures (1 is highest).
-    type: int
-    default: 3
-    min: 1
-    max: 9
   EnableHoH:
     section: Activities
     description: Run Heaven-on-High this session.
     type: bool
     default: true
-  HoHPriority:
+  PriorityOrder:
     section: Activities
-    description: Priority for Heaven-on-High (1 is highest).
-    type: int
-    default: 4
-    min: 1
-    max: 9
+    description: Highest first. Checked activities omitted here run last.
+    type: string
+    default: "GATEs, Fishing, Retainers, HoH"
   EnableBreaks:
     section: Session
     description: Take breaks between activities.
@@ -80,18 +57,19 @@ configs:
     type: bool
     default: false
   SaveSlot:
+    section: Heaven-on-High
     default: 1
     min: 1
     max: 2
   SixthSense:
+    section: Heaven-on-High
     default: false
-  ForTheHoard:
-    default: 0
-  TroubleWithBuried:
-    default: 0
   StopOnAchievement:
+    section: Heaven-on-High
+    description: Stop HoH when the final achievement for the selected mode is earned.
     default: false
   RecordSpots:
+    section: Heaven-on-High
     default: false
 [[End Metadata]]
 --]=====]

@@ -33,7 +33,7 @@ Svc.GameConfig={System={GetBool=function() return muted end, Set=function(_, _, 
 Player = {Job={Id=19}, Available=true, IsBusy=false, IsInDuty=false}
 Entity = {Player={Position=pos}, GetEntityByName=function() return {SetAsTarget=function() end, Interact=function() end} end}
 Addons = {GetAddon=function() return {Ready=true} end}
-local cfg = {ForTheHoard=100,TroubleWithBuried=5,StopOnAchievement=false}
+local cfg = {}
 Config = { GetInt=function(k,f) return cfg[k] or f end, GetBool=function(k,f) if cfg[k] ~= nil then return cfg[k] end return f end,
            Set=function(k,v) cfg[k]=v end }
 luanet = {each=function(t) local i=0; return function() i=i+1; return t[i] end end,
@@ -83,7 +83,7 @@ H.RunHoH()
 debug.sethook()
 assert(entries == 3 and leaves == 3 and intuitions == 3 and stops == 3)
 assert(setups == 1 and tallyReads == 3, "Repeated setup or reporting reads")
-assert(H.stats.hohRuns == 3 and H.stats.hohFound == 1 and cfg.ForTheHoard == 101)
+assert(H.stats.hohRuns == 3 and H.stats.hohFound == 1)
 assert(H.state.activity == "Idle" and #delays == 12)
 for i,key in ipairs({"EntryMenu","SaveSlot","Commence","Intuition"}) do
     local range = H.CFG.HoHActionDelays[key]
@@ -97,23 +97,21 @@ H.InitializeHoH()
 H.RunHoH()
 assert(entries == 4 and leaves == 4 and intuitions == 3 and #delays == 12)
 assert(H.stats.hohRuns == 4 and H.stats.hohFound == 1)
-cfg.StopOnAchievement, cfg.TroubleWithBuried = true, 100
-H.InitializeHoH()
+-- An achievement stop outside the duty prevents another entry.
+H.CFG.EnableHoH = false
 H.RunHoH()
-assert(not H.CFG.EnableHoH and H.stats.hohRuns == 4 and entries == 4)
+assert(H.stats.hohRuns == 4 and entries == 4)
 
--- Live progress belongs to this character even while the macro setting still has an old count.
-H.CFG.EnableHoH, H.CFG.SixthSense = true, false
-cfg.ForTheHoard, getHoard = 30000, true
-H.achievements.hoard = { forTheHoard = { current = 0, progressCap = 30000, nextTarget = 1 } }
+-- One confirmed find advances the current character's in-memory tracker exactly once.
+H.CFG.EnableHoH, H.CFG.SixthSense, getHoard = true, false, true
+H.achievements.hoard = { forTheHoard = { current = 0, nextTarget = 1 } }
 H.InitializeHoH()
 H.RunHoH()
-assert(H.CFG.EnableHoH and entries == 5 and cfg.ForTheHoard == 1)
-assert(H.GetHoardGoal().forTheHoard.current == 1)
+assert(H.CFG.EnableHoH and entries == 5 and H.GetHoardGoal().forTheHoard.current == 1)
 
 -- Stop after finding a hoard but before completing the exit. The final report runs once.
 H.CFG.EnableHoH, H.CFG.SixthSense = true, false
-cfg.StopOnAchievement, getHoard = false, true
+getHoard = true
 H.InitializeHoH()
 H.state.started, H.state.muted, muted = true, true, true
 H.plugins = {vnavmesh = true}
@@ -125,7 +123,7 @@ InstancedContent.LeaveCurrentContent = function() coroutine.yield("leaving") end
 local co = coroutine.create(H.RunHoH)
 local ok, stage = coroutine.resume(co)
 assert(ok and stage == "leaving", tostring(stage))
-assert(cfg.ForTheHoard == 2 and H.stats.hohFound == 3 and H.stats.hohRuns == 6)
+assert(H.GetHoardGoal().forTheHoard.current == 2 and H.stats.hohFound == 3 and H.stats.hohRuns == 6)
 local before = stops
 OnStop()
 OnStop()

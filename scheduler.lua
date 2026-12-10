@@ -36,7 +36,7 @@ function N.Stop()
 end
 
 
--- This order breaks ties and supplies the default ranks.
+-- Default order for checked activities omitted from PriorityOrder.
 local activities = {
     { key = "Gates", label = "GATEs", plugins = {"Saucy", "MappingTheRealm", "vnavmesh"},
       plan = N.PlanGate, run = N.RunGate },
@@ -49,20 +49,49 @@ local activities = {
 
 local function SessionActivities()
     local ordered = {}
-    for position, activity in ipairs(activities) do
+    local byName = {}
+    for _, activity in ipairs(activities) do
         local key = "Enable" .. activity.key
         C[key] = N.ReadSessionToggle(key, C[key])
-        if C[key] then
-            activity.priority = N.ReadPriority(activity.key .. "Priority", position)
-            activity.order = position
-            ordered[#ordered + 1] = activity
-        end
+        byName[activity.key:lower()] = activity
+        byName[activity.label:lower()] = activity
     end
-    table.sort(ordered, function(a, b)
-        if a.priority == b.priority then return a.order < b.order end
-        return a.priority < b.priority
+
+    local seen = {}
+    local function append(activity)
+        seen[activity] = true
+        if C["Enable" .. activity.key] then ordered[#ordered + 1] = activity end
+    end
+
+    -- An older imported launcher can still be using separate numeric priorities.
+    local ok, value = pcall(function()
+        if Config.Exists("PriorityOrder") then return Config.GetString("PriorityOrder") end
     end)
-    for _, key in ipairs({"EnableBreaks", "EnableHoardAchievements", "EnableTankAchievements", "SixthSense"}) do
+    if ok and type(value) == "string" then
+        for token in value:gmatch("[^,>]+") do
+            local name = token:match("^%s*(.-)%s*$")
+            if name ~= "" then
+                local activity = byName[name:lower()]
+                if not activity then return nil, "Unknown activity in PriorityOrder: " .. name end
+                if seen[activity] then return nil, "Activity repeated in PriorityOrder: " .. name end
+                append(activity)
+            end
+        end
+        for _, activity in ipairs(activities) do
+            if not seen[activity] then append(activity) end
+        end
+    else
+        for position, activity in ipairs(activities) do
+            activity.rank = N.ReadPriority(activity.key .. "Priority", position)
+            activity.defaultRank = position
+            append(activity)
+        end
+        table.sort(ordered, function(a, b)
+            if a.rank == b.rank then return a.defaultRank < b.defaultRank end
+            return a.rank < b.rank
+        end)
+    end
+    for _, key in ipairs({"EnableBreaks", "EnableHoardAchievements", "EnableTankAchievements", "SixthSense", "StopOnAchievement"}) do
         C[key] = N.ReadSessionToggle(key, C[key] or false)
     end
     return ordered
@@ -114,7 +143,8 @@ function N.ChooseActivity(ordered, now)
 end
 
 function N.Start()
-    local ordered = SessionActivities()
+    local ordered, err = SessionActivities()
+    if not ordered then N.Log(err); return end
     if #ordered == 0 then
         N.Log("No activities selected. Select activities in Handler settings.")
         return

@@ -5,7 +5,7 @@ Handler is a Something Need Doing (SND) macro for Final Fantasy XIV. Choose a se
 ## Install
 
 1. In SND, import the [Handler launcher](https://github.com/zyriu/handler/blob/main/Handler.lua). SND loads the modules listed in its metadata before running the launcher. If you are upgrading, stop the old macro before starting Handler.
-2. Under **Activities**, check the activities you want and set their priorities. Configure the plugins those activities use. Start idle inside your preferred inn when fishing or collecting retainers. A GATEs-only or HoH-only session can start elsewhere while idle.
+2. Under **Activities**, check the activities you want, then edit the single `PriorityOrder` field. Configure the plugins those activities use. Start idle inside your preferred inn when fishing or collecting retainers. A GATEs-only or HoH-only session can start elsewhere while idle.
 3. If the macro is named `Handler`, use `/snd run Handler` to start and `/snd stop Handler` to stop and print the session report.
 
 If you use a fork, point the dependency URLs in `Handler.lua` to your fork and branch, then import that launcher into SND.
@@ -14,7 +14,7 @@ If you subsequently edit a module on GitHub, make sure SND reloads the updated d
 
 ## Session priorities
 
-Priority **1** is highest. Defaults and ties follow this order: GATEs, ocean fishing, retainers, HoH. Handler reads settings at startup and prints the activity order. A missing plugin skips the affected activities for that session.
+The first name in `PriorityOrder` has the highest priority. For example, `GATEs, Fishing, HoH` gives GATEs first choice. Unchecked activities are skipped. Checked activities omitted from the field follow in the default order of GATEs, Fishing, Retainers, HoH. If upgrading from numeric priorities, enter your preferred order once. Handler reads settings at startup and prints the activity order. A missing plugin skips the affected activities for that session.
 
 When two event windows overlap, the higher-ranked activity gets the next departure. If fishing is open and a higher-ranked GATE is still in the future, Handler can board and finish the voyage. Each time the character becomes free, Handler checks the windows again. An always-ready HoH ranked first can occupy the whole session.
 
@@ -55,7 +55,7 @@ The report includes elapsed time, GATE entries and finishes, fishing trips board
 
 ## Achievement tracking
 
-Select achievement trackers in SND’s **Achievements** settings. Their target tiers and tank gearsets are configurable in `config.lua`.
+Select achievement trackers in SND’s **Achievements** settings. Their target tiers and tank gearsets are configurable in `config.lua`. Handler reads *For the Hoard* and *The Trouble with Buried* from the current character’s achievements. Under **Heaven-on-High**, `StopOnAchievement` can stop HoH on the active mode’s final achievement even when the general hoard tracker is off.
 
 - **`EnableHoardAchievements`**: checks *For the Hoard* (up to `HoardTargetTier`, default `VII` / 30,000) and optionally *The Trouble with Buried* (`I`–`II`, controlled by `RequireSixthSense`). If all configured Hoard achievements are complete, Handler notifies you and disables HoH for the session.
 - **`EnableTankAchievements`**: checks *But Somebody's Gotta Do It* (`PLD`/`WAR`/`DRK`, controlled by `IncludeLegacyTankMounts`; Gunbreaker has no legacy achievement) and *Tank You, \<Job\>* (`PLD`/`WAR`/`DRK`/`GNB` up to `TankTargetTier`, default `VI` / 900). Picks the next incomplete tank job in `TankJobPriority` order, exposes `Handler.GetTankGoal()` and `Handler.SwitchToTankJob(job)` (using `TankGearsets`) for AutoDuty integration, and prompts you once all configured tank achievements are complete.

@@ -3376,74 +3376,6 @@ local function AttemptSixth()
     return result, secs
 end
 
--- ============================================================
--- Keep the existing SND counters, including when Handler achievement tracking is disabled.
-local HC = {
-    stop = CfgBool("StopOnAchievement", false),
-    hoard = { key = "ForTheHoard", chain = "forTheHoard", id = 3816, goal = 30000, near = 200 },
-    sixth = { key = "TroubleWithBuried", chain = "troubleWithBuried", id = 1666, goal = 100, near = 10 },
-}
-HC.mine = SIXTH and HC.sixth or HC.hoard
-
-function HC.Read(tr)
-    local saved = CfgInt(tr.key, 0)
-    local goal = N.GetHoardGoal()
-    local chain = goal and goal[tr.chain]
-    if chain and chain.current ~= nil then
-        tr.count = chain.current
-        if chain.progressCap and tr.count >= chain.progressCap then tr.count = math.max(tr.count, saved) end
-        return true
-    end
-    -- The default setting is zero even when progress has never been read.
-    if saved > 0 then tr.count = saved end
-    return false
-end
-
-function HC.Save(tr, n)
-    tr.count = math.floor(n)
-    pcall(function() Config.Set(tr.key, tr.count) end)   -- SND saves it with the macro
-end
-
--- An achievement's own count, or nil (older SND, or no answer from the server).
-function HC.Fetch(id)
-    local ok, ach = pcall(function() return Player.Achievements end)
-    if not ok or ach == nil then return nil end
-    local got = nil
-    pcall(function()
-        local t = 0
-        while not ach:RequestProgress(id) do
-            yield("/wait 0.5"); t = t + 0.5
-            if t >= 6 then return end
-        end
-        t = 0
-        while t < 5 do
-            yield("/wait 0.2"); t = t + 0.2
-            local pr = ach.Progress
-            if pr.IsLoaded and pr.Id == id then got = tonumber(pr.Current); return end
-        end
-    end)
-    return got
-end
-
-function HC.Sync()   -- once, at the start of a session: the running mode's count only
-    local m = HC.mine
-    local due = m.count == nil or math.random(10) == 1
-        or (m.count < m.goal and m.count >= m.goal - m.near)
-    if not due then return end
-    local n = HC.Fetch(m.id)
-    -- A completed achievement's count stays at its requirement; past it, ours is the better one.
-    if n ~= nil and n == m.goal and m.count ~= nil and m.count > n then n = nil end
-    if n ~= nil then
-        if n ~= m.count then LogI(string.format("%s: had %s, the achievement says %d", m.key, tostring(m.count), n)) end
-        HC.Save(m, n)
-    end
-end
-
-function HC.Found()
-    if HC.hoard.count ~= nil then HC.Save(HC.hoard, HC.hoard.count + 1) end
-    if SIXTH and HC.sixth.count ~= nil then HC.Save(HC.sixth, HC.sixth.count + 1) end
-end
-
 function N.StopHoH()
     pcall(function() IPC.vnavmesh.Stop() end)   -- don't leave a walk or flight running
     if PELOTON.paused then   -- switch Pandora's Auto-Peloton back on (see PelotonGuard)
@@ -3455,8 +3387,6 @@ function N.StopHoH()
     collectgarbage("collect")
     collectgarbage("collect")
 end
-
-if not HC.Read(HC.mine) then HC.Sync() end
 
 -- Start anywhere. Next to Kyusei: nothing to do. In the Ruby Sea and no more than FLY_EXTRA
 -- further from her than the Onokoro aetheryte is: go straight to her. Otherwise teleport to
@@ -3591,15 +3521,6 @@ local function GoToKyusei()
     if Dist(pos) > 6 then error("Couldn't get to Kyusei. Start next to her.") end
 end
 return function()
-    -- The achievement tracker may have reconciled the saved counts while another activity ran.
-    HC.Read(HC.hoard)
-    if SIXTH then HC.Read(HC.sixth) end
-    if HC.stop and HC.mine.count and HC.mine.count >= HC.mine.goal then
-        C.EnableHoH = false
-        N.Log("HoH goal complete. Remaining activities can continue.")
-        return
-    end
-
     sense, discovered = nil, false
     floorRooms, floorStart, hoardTimer = nil, nil, nil
     DDX.w, DDX.seen = { floor = nil, room = -1 }, {}
@@ -3613,7 +3534,6 @@ return function()
     local diedInRun = IsDead()
     CountRun(tallyTerr, SIXTH and (result == "taken" and "taken" or "none") or result, diedInRun)
     N.RecordHoHResult(result, diedInRun, SIXTH)
-    if result == "taken" then HC.Found() end
     if not SIXTH then NormalCombatCheck() end
     if LeaveDuty() and not diedInRun then
         CountDeath(tallyTerr)
@@ -3624,6 +3544,7 @@ end
 end
 
 function N.RunHoH()
+    if not C.EnableHoH then return end
     S.activity = "HoH"
     if not runAttempt then runAttempt = CreateHoHSession() end
     runAttempt()

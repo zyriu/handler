@@ -6,7 +6,10 @@ local function session(settings, plugins, now, afterRun)
         if settings[key] ~= nil then return settings[key] end
         return fallback
     end
-    env.Config = { GetBool = setting, GetInt = setting }
+    env.Config = {
+        GetBool = setting, GetInt = setting, GetString = setting,
+        Exists = function(key) return settings[key] ~= nil end,
+    }
     env.Player = { Available = true }
     env.Svc = { PluginInterface = { InstalledPlugins = {} }, ClientState = { TerritoryType = 144 } }
     for _, name in ipairs(plugins) do
@@ -53,7 +56,7 @@ local function session(settings, plugins, now, afterRun)
     h.RunHoH = function() finish("HoH") end
     env.InstancedContent = { DeepDungeon = { IsActive = false } }
     loadModule("scheduler.lua")
-    return h, ran, logs, env.IPC
+    return h, ran, logs, env.IPC, env.Config
 end
 
 local function choices(gateRank, fishingRank)
@@ -66,6 +69,31 @@ for _, case in ipairs({{1, 2, "Gates"}, {2, 1, "Fishing"}, {1, 1, "Gates"}}) do
     local h, ran = session(choices(case[1], case[2]), both, 7390)
     h.Start()
     assert(ran[1] == case[3] and #ran == 1 and ran.reports == 1)
+end
+
+-- Settings APIs without the new field lookup still honor the saved numeric priorities.
+do
+    local h, ran, _, _, config = session(choices(2, 1), both, 7390)
+    config.Exists = nil
+    h.Start()
+    assert(ran[1] == "Fishing")
+end
+
+-- The compact order wins over older ranks. Checked activities omitted from it go last.
+for _, case in ipairs({{"Ocean Fishing > GATEs", "Fishing"}, {"  hOh , FISHING  ", "Fishing"},
+                        {"gates, fishing", "Gates"}, {"", "Gates"}}) do
+    local settings = choices(1, 2)
+    settings.PriorityOrder = case[1]
+    local h, ran = session(settings, both, 7390)
+    h.Start()
+    assert(ran[1] == case[2])
+end
+for _, invalid in ipairs({"GATEs, GATES", "Fshing"}) do
+    local settings = choices(1, 2)
+    settings.PriorityOrder = invalid
+    local h, ran, logs = session(settings, both, 7390)
+    h.Start()
+    assert(#ran == 0 and not h.state.muted and logs[1]:find("PriorityOrder", 1, true))
 end
 
 -- The current GATE has expired. Fish even though the next GATE is within the voyage.
