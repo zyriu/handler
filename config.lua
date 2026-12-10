@@ -1,0 +1,30 @@
+-- All timing budgets are in seconds.
+Handler = Handler or {}
+Handler.CFG = {
+    EnableFishing = true,
+    EnableGates = true,
+    EnableRetainers = true,
+    EnableHoH = true,
+    EnableBreaks = true,
+    SaucerTravel = 30,
+    GateApproach = 40,
+    GateTimeout = 900,
+    AirForceEntry = 480,
+    AirForceDuration = 180,
+    WindEntry = 120,
+    WindDuration = 95,
+    WindLead = 20,
+    FishingEnableBy = 480,
+    FishingLatest = 780,
+    FishingTimeout = 3600,
+    RetainerBudget = 70,
+    RetainerTimeout = 180,
+    RetainerRetry = 300,
+    HoHRunBudget = 62,
+    HoHTravelBudget = 90,
+    InnTravelBudget = 45,
+    SafetyBuffer = 10,
+    PollInterval = 1,
+    QuietHoH = true
+}
+Handler.VERSION = "0.1.0"

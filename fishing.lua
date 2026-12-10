@@ -1,0 +1,59 @@
+-- AutoHook owns navigation, registration, fishing, cleanup and return to inn.
+local N=Handler
+local C=N.CFG
+local S=N.state
+
+function N.NextFishing(now)
+    if not C.EnableFishing then return math.huge end
+    local slot=math.floor(now/7200)*7200
+    if slot<=S.lastFishing or now>=slot+C.FishingLatest then slot=slot+7200 end
+    return slot
+end
+function N.RunFishing(slot)
+    S.activity="Fishing"
+    S.lastFishing=slot
+    N.stats.fishingAttempts=N.stats.fishingAttempts+1
+    N.ReturnToInn()
+    if os.time()>=slot+C.FishingLatest then
+        N.stats.fishingMissed=N.stats.fishingMissed+1
+        N.Log("Missed AutoHook registration window")
+        S.activity="Idle"
+        return
+    end
+    N.Log("Enabling AutoHook")
+    IPC.AutoHook.SetPluginState(true)
+    local startDeadline=slot+C.FishingLatest+5
+    local started=false
+    repeat
+        if N.FishingRunning() then started=true; break end
+        N.Sleep(1)
+    until os.time()>=startDeadline
+    if not started then
+        IPC.AutoHook.SetPluginState(false)
+        N.stats.fishingMissed=N.stats.fishingMissed+1
+        N.Log("AutoHook did not start this voyage")
+        S.activity="Idle"
+        return
+    end
+    N.Log("Ocean fishing trip started")
+    local boarded=false
+    local deadline=os.time()+C.FishingTimeout
+    while N.FishingRunning() do
+        if not boarded and N.InOceanFishing() then
+            boarded=true
+            N.stats.fishingEntered=N.stats.fishingEntered+1
+        end
+        if os.time()>=deadline then error("[Handler] Timeout: Ocean fishing trip") end
+        N.Sleep(1)
+    end
+    IPC.AutoHook.SetPluginState(false)
+    N.ReturnToInn()
+    if boarded then
+        N.stats.fishingReturned=N.stats.fishingReturned+1
+        N.Log("Fishing finished; returned to inn")
+    else
+        N.stats.fishingMissed=N.stats.fishingMissed+1
+        N.Log("Fishing ended without observed boarding")
+    end
+    S.activity="Idle"
+end

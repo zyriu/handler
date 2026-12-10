@@ -1,0 +1,87 @@
+-- Session counters and end-of-run report.
+local N = Handler
+local QUICK_EXPLORATION = 395 -- RetainerTask row used by AutoRetainer
+function N.ResetStats()
+    N.stats = { start = os.time(), hohRuns=0, hohFound=0, hohDeaths=0,
+        gateAttempts=0, gateEntered=0, gateFinished=0, gateMissed=0,
+        airForce=0, windBlows=0, fishingAttempts=0, fishingEntered=0,
+        fishingReturned=0, fishingMissed=0, quickExplorations=0,
+        previousRetainerTasks=nil, retainerCountPartial=false,
+        breaks=0, breakSeconds=0, reported=false }
+end
+function N.RecordHoHResult(result, died)
+    local s=N.stats
+    s.hohRuns=s.hohRuns+1
+    if result=="taken" then s.hohFound=s.hohFound+1 end
+    if died then s.hohDeaths=s.hohDeaths+1 end
+end
+local function ReadRetainerTasks()
+    local cid=Svc.PlayerState.ContentId
+    assert(cid and cid~=0,"Character ID unavailable")
+    local data=IPC.AutoRetainer.GetOfflineCharacterData(cid)
+    local tasks={}
+    for retainer in luanet.each(data.RetainerData) do
+        local task=assert(tonumber(retainer.VentureID),"Venture ID unavailable")
+        local ends=assert(tonumber(retainer.VentureEndsAt),"Venture end time unavailable")
+        tasks[tostring(retainer.RetainerID)]={id=task, ends=ends}
+    end
+    assert(next(tasks),"Retainer data unavailable")
+    return tasks
+end
+
+function N.SampleQuickExplorations()
+    local s=N.stats
+    local ok,tasks=pcall(ReadRetainerTasks)
+    if not ok then
+        if not s.retainerCountPartial then N.LogOnly("Retainer count unavailable: "..tostring(tasks)) end
+        s.retainerCountPartial=true
+        return
+    end
+    local now=os.time()
+    for id,previous in pairs(s.previousRetainerTasks or {}) do
+        local current=tasks[id]
+        if not current then
+            s.retainerCountPartial=true
+        elseif previous.id==QUICK_EXPLORATION and previous.ends>0 and previous.ends<=now
+            and (current.id~=previous.id or current.ends>previous.ends) then
+            s.quickExplorations=s.quickExplorations+1
+        end
+    end
+    s.previousRetainerTasks=tasks
+end
+local function Duration(seconds)
+    return string.format("%02d:%02d:%02d", math.floor(seconds/3600),math.floor(seconds/60)%60,seconds%60)
+end
+function N.Report()
+    local s=N.stats
+    if not s or s.reported then return end
+    s.reported=true
+    local elapsed=math.max(0,os.time()-s.start)
+    N.SampleQuickExplorations()
+    local quickCount="unavailable"
+    if s.previousRetainerTasks then
+        quickCount=tostring(s.quickExplorations)
+        if s.retainerCountPartial then quickCount=quickCount.." (partial count)" end
+    end
+    local rate=s.hohRuns>0 and 100*s.hohFound/s.hohRuns or 0
+    local perHour=elapsed>0 and s.hohFound*3600/elapsed or 0
+    local lines={
+        "===== SESSION REPORT =====",
+        "Elapsed: "..Duration(elapsed),
+        string.format("GATEs finished: %d (Air Force %d, Wind Blows %d); entered %d / %d attempts; missed %d",s.gateFinished,s.airForce,s.windBlows,s.gateEntered,s.gateAttempts,s.gateMissed),
+        string.format("Fishing returned: %d; boarded %d / %d attempts; missed %d",s.fishingReturned,s.fishingEntered,s.fishingAttempts,s.fishingMissed),
+        "Quick Explorations completed: "..quickCount,
+        string.format("HoH: %d hoards / %d resolved runs (%.1f%%), %.1f hoards/h overall",s.hohFound,s.hohRuns,rate,perHour),
+        string.format("Breaks: %d, time %s",s.breaks,Duration(s.breakSeconds))
+    }
+    lines[#lines+1]="GATE/fishing completion counts measure observed participation and return, not guaranteed rewards."
+    local path
+    local ok,err=pcall(function()
+        path=Svc.PluginInterface.ConfigDirectory.FullName.."\\Handler-"..os.date("%Y%m%d-%H%M%S")..".txt"
+        local f=assert(io.open(path,"w")); f:write(table.concat(lines,"\n"),"\n"); f:close()
+    end)
+    for _,line in ipairs(lines) do pcall(N.LogOnly,line) end
+    if ok then lines[#lines+1]="Full report: "..path else N.LogOnly("Report file unavailable: "..tostring(err)) end
+    -- Direct chat printing avoids reliance on yields during OnStop.
+    for _,line in ipairs(lines) do pcall(function() Svc.Chat:Print("[Handler] "..line) end) end
+end
