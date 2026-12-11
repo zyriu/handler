@@ -6,6 +6,7 @@ local S=N.state
 function N.OnChatMessage()
     local msg = TriggerData and TriggerData.message
     if S.activity == "HoH" and N.OnHoHChat then N.OnHoHChat(msg) end
+    if S.activity == "Cleanup" and N.OnCleanupChat then N.OnCleanupChat(msg) end
     if N.OnAchievementChat then N.OnAchievementChat(msg) end
 end
 
@@ -17,6 +18,7 @@ function N.Stop()
         pcall(function() if not N.FishingRunning() then IPC.AutoHook.SetPluginState(false) end end)
     end
     if S.activity=="HoH" and N.StopHoH then pcall(N.StopHoH) end
+    if S.ownsCleanup and N.StopInventoryCleanup then pcall(N.StopInventoryCleanup) end
     if S.ownsAR then
         -- Never abort an active venture processing action during shutdown.
         pcall(function() if not N.ARBusy() then Svc.Commands:ProcessCommand("/autoretainer d") end end)
@@ -92,7 +94,7 @@ local function SessionActivities()
             return a.rank < b.rank
         end)
     end
-    for _, key in ipairs({"EnableBreaks", "EnableInventoryCleanup", "InventoryCleanupDryRun", "EnableHoardAchievements", "EnableTankAchievements", "SixthSense", "StopOnAchievement"}) do
+    for _, key in ipairs({"EnableBreaks", "EnableInventoryCleanup", "EnableHoardAchievements", "EnableTankAchievements", "SixthSense", "StopOnAchievement"}) do
         C[key] = N.ReadSessionToggle(key, C[key] or false)
     end
     return ordered
@@ -169,7 +171,6 @@ function N.Start()
     end
     if C.EnableFishing or C.EnableRetainers then N.VerifyInn() end
     N.ResetStats()
-    if N.ResetInventoryCleanup then N.ResetInventoryCleanup() end
     N.SampleQuickExplorations()
     local nextRetainerSample = os.time() + 30
     N.InitializeAchievements()

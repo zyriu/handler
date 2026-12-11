@@ -46,12 +46,12 @@ Lower-ranked HoH attempts and retainer visits must fit before higher-ranked even
 | `Handler.lua` | Generated self-contained SND macro bundle (`dependencies: []`) |
 | `launcher.lua` | SND metadata template, callbacks, and entrypoint |
 | `build.py` | Bundles `launcher.lua` and all modules into `Handler.lua` |
-| `config.lua` | Fallback settings, travel times, cleanup thresholds, and duration estimates |
+| `config.lua` | Fallback settings, travel times, macro names, and duration estimates |
 | `core.lua` | Shared helpers, plugin interfaces, navigation, sound |
 | `stats.lua` | Activity counters, Quick Exploration count, session report |
 | `achievements.lua` | Modular achievement progress reader, Hoard/Tank goal tracking, job selector |
 | `breaks.lua` | Break intervals, durations, and resumption after interruptions |
-| `cleanup.lua` | Post-retainer inventory desynthesis for bags 1–4 |
+| `cleanup.lua` | Post-retainer handoff to the local `Clean Inventory` SND macro |
 | `retainers.lua` | Bell and AutoRetainer handoff |
 | `fishing.lua` | Ocean-fishing scheduling and AutoHook handoff |
 | `gates.lua` | Saucy prediction, scheduling, runner and observed phase tracking |
@@ -68,13 +68,12 @@ The report includes elapsed time, GATE entries and finishes, fishing trips board
 
 ## Inventory cleanup
 
-Under **Inventory Cleanup**, `EnableInventoryCleanup` runs an optional desynthesis pass on bags 1–4 (`Inventory1`–`Inventory4`, never Armory Chest) after a bell visit where AutoRetainer reported ready ventures and then cleared them.
+Under **Session**, `EnableInventoryCleanup` (off by default) triggers your local SND macro named `Clean Inventory` (`/snd run "Clean Inventory"`) after a bell visit where AutoRetainer reported ready ventures and then cleared them.
 
-- Starts with `InventoryCleanupDryRun` enabled by default so you can inspect `WOULD DESYNTH` / `KEEP` entries in `/xllog` before turning on live desynthesis.
-- Preserves Armoire-eligible items unless Allagan Tools reports a stored copy and AutoRetainer confirms it from the current character’s loaded cabinet. If live cabinet data is unavailable, Handler keeps the item.
-- Desynthesizes level 100 equipment or equipment that still grants desynthesis XP below `DesynthCap` (default `780`).
-- Pauses cleanly between items if a higher-priority GATE or ocean fishing departure is approaching, or if fewer than 3 free inventory slots remain.
-- Configure `DesynthCap`, `InventoryCleanupMaxActions`, and `InventoryCleanupProtectedItems` in `config.lua`, then rebuild `Handler.lua` with `python3 build.py`. A zero action limit skips live desynthesis and still allows dry-run previews.
+- The cleanup logic and dry-run toggle stay in your local `Clean Inventory` SND macro rather than in this repository.
+- Handler waits for `Clean Inventory` to finish (watching for its `[Inventory Cleanup]` completion echo, with an idle fallback if no echo is sent while desynthesis is inactive).
+- If a higher-priority GATE or ocean fishing departure approaches, or if you stop Handler, Handler sends `/snd stop "Clean Inventory"` and waits for any active desynthesis animation to clear before moving on.
+- To change the target macro name (`InventoryCleanupMacro`) or handoff timeouts, edit `config.lua` and rebuild `Handler.lua` with `python3 build.py`.
 
 ## Achievement tracking
 

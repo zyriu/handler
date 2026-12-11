@@ -1,7 +1,7 @@
 --[=====[
 [[SND Metadata]]
 author: Handler
-version: 0.3.0
+version: 0.3.1
 description: Modular ocean fishing, GATEs, retainers, inventory cleanup and HoH scheduler
 plugin_dependencies: []
 dependencies: []
@@ -37,15 +37,10 @@ configs:
     type: bool
     default: true
   EnableInventoryCleanup:
-    section: Inventory Cleanup
-    description: Desynthesize eligible equipment in bags 1-4 after collecting retainers.
+    section: Session
+    description: Run the local "Clean Inventory" SND macro after collecting retainers.
     type: bool
-    default: true
-  InventoryCleanupDryRun:
-    section: Inventory Cleanup
-    description: Log eligible items to /xllog without desynthesizing them.
-    type: bool
-    default: true
+    default: false
   EnableHoardAchievements:
     section: Achievements
     description: Track hoard goals and retire HoH when complete.

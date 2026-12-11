@@ -3,7 +3,7 @@ local N = assert(Handler, "Load config.lua first")
 local C = N.CFG
 N.state = { activity = "Idle", started = false, stopping = false, lastFishing = -1,
     lastGate = -1, retainerRetryAt = 0, previousGatePlan = nil,
-    ownsGate = false, ownsAR = false, ownsBellPath = false, muted = false }
+    ownsGate = false, ownsAR = false, ownsBellPath = false, ownsCleanup = false, muted = false }
 local S = N.state
 N.RUBY_SEA, N.GOLD_SAUCER, N.CHOCOBO_SQUARE = 613, 144, 388
 

@@ -7,7 +7,7 @@ function N.ResetStats()
         airForce=0, windBlows=0, fishingAttempts=0, fishingEntered=0,
         fishingReturned=0, fishingMissed=0, quickExplorations=0,
         previousRetainerTasks=nil, retainerCountPartial=false,
-        cleanupDesynthed=0, cleanupPasses=0, cleanupDryCandidates=0,
+        cleanupRuns=0,
         breaks=0, breakSeconds=0, reported=false }
 end
 function N.RecordHoHResult(result, died, sixthSense)
@@ -79,10 +79,8 @@ function N.Report()
         string.format("HoH: %d hoards / %d resolved runs (%.1f%%), %.1f hoards/h overall",s.hohFound,s.hohRuns,rate,perHour),
         string.format("Breaks: %d, time %s",s.breaks,Duration(s.breakSeconds))
     }
-    if s.cleanupDesynthed > 0 then
-        lines[#lines+1]=string.format("Inventory cleanup: %d items desynthesized",s.cleanupDesynthed)
-    elseif s.cleanupPasses > 0 and N.CFG.InventoryCleanupDryRun then
-        lines[#lines+1]=string.format("Inventory cleanup (dry run): %d eligible in last scan",s.cleanupDryCandidates)
+    if s.cleanupRuns > 0 then
+        lines[#lines+1]=string.format("Inventory cleanup runs: %d",s.cleanupRuns)
     end
     if N.AchievementReportLines then
         for _,line in ipairs(N.AchievementReportLines()) do lines[#lines+1]=line end

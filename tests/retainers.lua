@@ -37,9 +37,12 @@ local function visit(readyOnArrival, readyAfterCollection)
     return calls
 end
 
+H.CFG.EnableInventoryCleanup = true
 assert(visit(true, true) == 0, "Failed bell visit ran cleanup")
 assert(H.state.retainerRetryAt == now + H.CFG.RetainerRetry)
 assert(visit(true, nil) == 0, "Unknown retainer status ran cleanup")
 assert(visit(false, false) == 0, "Empty bell visit ran cleanup")
 assert(visit(true, false) == 1, "Cleared ventures should run one cleanup pass")
+H.CFG.EnableInventoryCleanup = false
+assert(visit(true, false) == 0, "Disabled inventory cleanup should not run")
 print("Retainer collection and cleanup handoff passed.")

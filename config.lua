@@ -6,14 +6,11 @@ Handler.CFG = {
     EnableRetainers = true,
     EnableHoH = true,
     EnableBreaks = true,
-    EnableInventoryCleanup = true,
-    InventoryCleanupDryRun = true,
-    DesynthCap = 780,
-    InventoryCleanupMaxActions = 140,
-    InventoryCleanupMinFreeSlots = 3,
-    InventoryCleanupItemBudget = 6,
-    -- Optional item IDs that must never be desynthesized, e.g. { [12345] = true }.
-    InventoryCleanupProtectedItems = {},
+    EnableInventoryCleanup = false,
+    InventoryCleanupMacro = "Clean Inventory",
+    InventoryCleanupTimeout = 600,
+    InventoryCleanupIdleGrace = 15,
+    InventoryCleanupMinWindow = 30,
     EnableHoardAchievements = true,
     EnableTankAchievements = false,
     HoardTargetTier = "VII",
@@ -50,7 +47,7 @@ Handler.CFG = {
     PollInterval = 1,
     QuietHoH = true
 }
-Handler.VERSION = "0.3.0"
+Handler.VERSION = "0.3.1"
 
 function Handler.ReadSessionToggle(key, fallback)
     local ok, value = pcall(function() return Config.GetBool(key, fallback) end)
