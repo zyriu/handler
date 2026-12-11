@@ -109,6 +109,7 @@ function N.RunRetainers(plan)
         N.Sleep(1)
     end
     N.WaitUntil(function() return N.Free() and not N.BellOccupied() and not N.ARBusy() end,30,"Retainer session exit")
+    N.Sleep(1)
     S.ownsAR=false
     local cleared=N.RetainersReady() == false
     N.SampleQuickExplorations()

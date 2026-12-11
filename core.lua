@@ -37,7 +37,7 @@ end
 function N.FindType(name, optional)
     local AppDomain = luanet.import_type("System.AppDomain")
     local assemblies = AppDomain.CurrentDomain:GetAssemblies()
-    for i = 0, assemblies.Length - 1 do
+    for i = assemblies.Length - 1, 0, -1 do
         local t = assemblies[i]:GetType(name)
         if t ~= nil then return t end
     end
@@ -82,13 +82,64 @@ function N.InitializeInterfaces()
     end
     -- Watch for trips started outside Handler even when scheduled fishing is disabled.
     if not N.plugins.autohook then return end
-    local ocean = N.FindType("AutoHook.Modules.Ocean.OceanTripService", not C.EnableFishing)
+    local AppDomain = luanet.import_type("System.AppDomain")
+    local assemblies = AppDomain.CurrentDomain:GetAssemblies()
+    local ahAsm, ahCfgType = nil, nil
+    for i = assemblies.Length - 1, 0, -1 do
+        local asm = assemblies[i]
+        local cfgType = asm:GetType("AutoHook.Presets.Config.Configuration")
+        if cfgType ~= nil then
+            if not ahAsm then ahAsm, ahCfgType = asm, cfgType end
+            local ok, cfg = pcall(function()
+                local prop = cfgType:GetProperty("C")
+                return prop and prop:GetValue(nil)
+            end)
+            if ok and cfg ~= nil then
+                ahAsm, ahCfgType = asm, cfgType
+                break
+            end
+        end
+    end
+    N.AutoHookConfigType = ahCfgType
+    local ocean = ahAsm and ahAsm:GetType("AutoHook.Modules.Ocean.OceanTripService")
+        or N.FindType("AutoHook.Modules.Ocean.OceanTripService", not C.EnableFishing)
     N.OceanRunningProperty = ocean and ocean:GetProperty("Running")
     if C.EnableFishing then
         assert(N.OceanRunningProperty, "AutoHook ocean trip status unavailable")
-        local task = N.FindType("AutoHook.Tasks.OceanTripTask")
+        local task = ahAsm and ahAsm:GetType("AutoHook.Tasks.OceanTripTask")
+            or N.FindType("AutoHook.Tasks.OceanTripTask")
         N.OceanInstanceProperty = assert(task:GetProperty("InOceanFishing"))
     end
+end
+function N.SetAutoHookOcean(enabled)
+    if not N.AutoHookConfigType then
+        N.LogOnly("AutoHook ocean toggle skipped: configuration type unavailable")
+        return false
+    end
+    local ok, err = pcall(function()
+        local prop = N.AutoHookConfigType:GetProperty("C")
+        local cfg = prop and prop:GetValue(nil)
+        assert(cfg ~= nil, "AutoHook configuration unavailable")
+        local trip = assert(cfg.OceanTrip, "AutoHook OceanTrip config unavailable")
+        trip.FullAuto = enabled and true or false
+        if enabled then
+            pcall(function() cfg.AutoOceanFish = true end)
+        end
+        for m in luanet.each(N.AutoHookConfigType:GetMethods()) do
+            if tostring(m.Name) == "Save" and m:GetParameters().Length == 0 then
+                local target = nil
+                if not m.IsStatic then target = cfg end
+                local saved, saveErr = pcall(function() m:Invoke(target, nil) end)
+                if not saved then N.LogOnly("AutoHook config save failed: " .. tostring(saveErr)) end
+                break
+            end
+        end
+    end)
+    if not ok then
+        N.LogOnly("AutoHook ocean toggle failed: " .. tostring(err))
+        return false
+    end
+    return true
 end
 function N.GateRunning()
     return N.GateRunningProperty ~= nil and N.GateRunningProperty:GetValue(nil) == true
@@ -145,9 +196,31 @@ function N.GoToGoldSaucer()
     if N.AtGoldSaucer() then return end
     N.WaitUntil(N.Free,60,"Ready to teleport")
     N.Log("Teleporting to Gold Saucer")
-    Actions.Teleport(62)
-    N.Sleep(2)
-    N.WaitUntil(function() return N.AtGoldSaucer() and N.Free() end,90,"Gold Saucer teleport")
+    local arrived = false
+    for attempt = 1, 3 do
+        if attempt > 1 then
+            N.LogOnly("Retrying Gold Saucer teleport (attempt " .. tostring(attempt) .. ")")
+            N.Sleep(2)
+            N.WaitUntil(N.Free,30,"Ready to retry teleport")
+        end
+        if N.AtGoldSaucer() and N.Free() then arrived = true; break end
+        Actions.Teleport(62)
+        local freeTicks = 0
+        local deadline = os.time() + 90
+        repeat
+            if N.AtGoldSaucer() and N.Free() then arrived = true; break end
+            if N.Free() then
+                freeTicks = freeTicks + 1
+                if freeTicks >= 5 then break end
+            else
+                freeTicks = 0
+            end
+            N.Sleep(1)
+        until os.time() >= deadline
+        if not arrived and N.AtGoldSaucer() and N.Free() then arrived = true end
+        if arrived then break end
+    end
+    assert(arrived, "[Handler] Timeout: Gold Saucer teleport")
     N.Sleep(2)
     N.Log("Arrived in Gold Saucer")
 end

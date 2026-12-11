@@ -34,12 +34,16 @@ end
 
 local runAttempt
 
-function N.PlanHoH()
+local travelRetryAt = 0
+
+function N.PlanHoH(now)
+    if (now or os.time()) < travelRetryAt then return nil end
     local travel = N.Territory() == N.RUBY_SEA and 0 or C.HoHTravelBudget
     return { Duration = travel + C.HoHRunBudget }
 end
 
 function N.InitializeHoH()
+    travelRetryAt = 0
     runAttempt, N.OnHoHChat, N.StopHoH = nil, nil, nil
     if not C.EnableHoH then return end
     local ok, active = pcall(function() return InstancedContent.DeepDungeon.IsActive end)
@@ -2404,11 +2408,38 @@ local function GoToKyusei()
             error("Onokoro's aetheryte id looks wrong (" .. tostring(terr) .. "). Start next to Kyusei.")
         end
         Say("Teleporting to Onokoro.")   -- works mounted, flying included
-        Actions.Teleport(ONOKORO)
-        -- the territory doesn't change within the Ruby Sea: wait for the cast, then the load
-        local t = 0
-        while Free() and t < 5 do yield("/wait 0.2"); t = t + 0.2 end
-        Until(function() return Territory() == RUBY_SEA and Free() end, 60, "the teleport to Onokoro")
+        local function ArrivedAtOnokoro()
+            return Free() and Territory() == RUBY_SEA and Dist(KYUSEI_AT) <= 300
+        end
+        local arrived = false
+        for attempt = 1, 3 do
+            if attempt > 1 then
+                N.LogOnly("Retrying Onokoro teleport (attempt " .. tostring(attempt) .. ")")
+                N.Sleep(2)
+            end
+            if not N.WaitFor(Free, 10) then break end
+            if ArrivedAtOnokoro() then arrived = true; break end
+            Actions.Teleport(ONOKORO)
+            local freeTicks = 0
+            local deadline = os.time() + 60
+            repeat
+                if ArrivedAtOnokoro() then arrived = true; break end
+                if Free() then
+                    freeTicks = freeTicks + 1
+                    if freeTicks >= 5 then break end
+                else
+                    freeTicks = 0
+                end
+                N.Sleep(1)
+            until os.time() >= deadline
+            if not arrived and ArrivedAtOnokoro() then arrived = true end
+            if arrived then break end
+        end
+        if not arrived then
+            travelRetryAt = os.time() + 60
+            N.Log("Onokoro travel did not complete. HoH will retry in one minute.")
+            return false
+        end
         -- the zone is up before its NPCs are: give her a few seconds to load in; if she still
         -- isn't there, head for where she stands (she loads in on the way)
         local t2 = 0
@@ -2460,7 +2491,7 @@ return function()
     floorRooms, floorStart, hoardTimer = nil, nil, nil
     DDX.w, DDX.seen = { floor = nil, room = -1 }, {}
     DDX.hoard, DDX.fightLogged = nil, false
-    GoToKyusei()
+    if GoToKyusei() == false then return false end
     local result = Attempt()
     local terr = Territory()
     local diedInRun = IsDead()
@@ -2479,7 +2510,8 @@ function N.RunHoH()
     if not C.EnableHoH then return end
     S.activity = "HoH"
     if not runAttempt then runAttempt = CreateHoHSession() end
-    runAttempt()
-    N.WaitUntil(N.Free, 60, "HoH exit")
+    if runAttempt() ~= false then
+        N.WaitUntil(N.Free, 60, "HoH exit")
+    end
     S.activity = "Idle"
 end

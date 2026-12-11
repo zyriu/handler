@@ -15,7 +15,12 @@ function N.Stop()
     S.stopping = true
     if S.ownsGate then pcall(function() if N.GateRunning() then N.GateStop:Invoke(nil,nil) end end) end
     if C.EnableFishing then
-        pcall(function() if not N.FishingRunning() then IPC.AutoHook.SetPluginState(false) end end)
+        pcall(function()
+            if not N.FishingRunning() then
+                N.SetAutoHookOcean(false)
+                IPC.AutoHook.SetPluginState(false)
+            end
+        end)
     end
     if S.activity=="HoH" and N.StopHoH then pcall(N.StopHoH) end
     if S.ownsCleanup and N.StopInventoryCleanup then pcall(N.StopInventoryCleanup) end
@@ -174,7 +179,10 @@ function N.Start()
     N.SampleQuickExplorations()
     local nextRetainerSample = os.time() + 30
     N.InitializeAchievements()
-    if C.EnableFishing then IPC.AutoHook.SetPluginState(false) end
+    if C.EnableFishing then
+        N.SetAutoHookOcean(false)
+        IPC.AutoHook.SetPluginState(false)
+    end
     S.stopping = false
     S.started = true
     N.MuteGame()

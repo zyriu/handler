@@ -159,4 +159,22 @@ h.breakState.pending = 25
 assert(h.ChooseActivity(ordered, 920).run == h.TakeBreak)
 assert(h.ChooseActivity(ordered, 980) == nil)
 assert(h.ChooseActivity(ordered, 1000) == ordered[1])
-print("Priority, ties, voyage overlaps, disabled modules, gaps and breaks passed.")
+
+-- AutoHook ocean toggle enables FullAuto + AutoOceanFish and disables FullAuto afterward.
+local ahCfg = { OceanTrip = { FullAuto = false }, AutoOceanFish = false }
+local ahSaves = 0
+h.AutoHookConfigType = {
+    GetProperty = function(_, name)
+        assert(name == "C")
+        return { GetValue = function() return ahCfg end }
+    end,
+    GetMethods = function()
+        return {
+            { Name = "Save", GetParameters = function() return { Length = 1 } end, Invoke = function() error("wrong overload") end },
+            { Name = "Save", IsStatic = true, GetParameters = function() return { Length = 0 } end, Invoke = function(_, target) assert(target == nil); ahSaves = ahSaves + 1 end },
+        }
+    end,
+}
+assert(h.SetAutoHookOcean(true) and ahCfg.OceanTrip.FullAuto and ahCfg.AutoOceanFish and ahSaves == 1)
+assert(h.SetAutoHookOcean(false) and not ahCfg.OceanTrip.FullAuto and ahCfg.AutoOceanFish and ahSaves == 2)
+print("Priority, ties, voyage overlaps, disabled modules, gaps, breaks and AutoHook ocean toggle passed.")

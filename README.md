@@ -32,7 +32,7 @@ Lower-ranked HoH attempts and retainer visits must fit before higher-ranked even
 
 ## Required configuration
 
-- Ocean fishing requires AutoHook, Lifestream, and vnavmesh. Configure AutoHook's full-auto ocean fishing to return to your preferred inn and disable conflicting external scheduling. The scheduler enables AutoHook for the trip and disables it afterward.
+- Ocean fishing requires AutoHook, Lifestream, and vnavmesh. Configure AutoHook's full-auto ocean fishing to return to your preferred inn and disable conflicting external scheduling. Handler automatically enables AutoHook and its ocean Full Auto (`OceanTrip.FullAuto` and `AutoOceanFish`) for the trip, and disables AutoHook and `OceanTrip.FullAuto` afterward.
 - If AutoRetainer is loaded, disable multi-mode for every Handler session. For retainer visits, select the retainers to process, configure AutoRetainer to close the list and disable itself afterward, and turn off waiting for retainers due within five minutes.
 - Saucy: MappingTheRealm installed, Air Force One enabled, Any Way the Wind Blows with automatic movement enabled, Slice Is Right disabled, **Wait Between GATEs** selected, and its retainer bell trips disabled. Handler also requests Idle mode before starting Saucy.
 - Set Lifestream’s inn shortcut to the same inn where you start Handler. Handler uses it to return for retainer visits and ocean fishing.

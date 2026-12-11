@@ -1,7 +1,7 @@
 --[=====[
 [[SND Metadata]]
 author: Handler
-version: 0.3.2
+version: 0.3.3
 description: Modular ocean fishing, GATEs, retainers, inventory cleanup and HoH scheduler
 plugin_dependencies: []
 dependencies: []
@@ -120,7 +120,7 @@ Handler.CFG = {
     PollInterval = 1,
     QuietHoH = true
 }
-Handler.VERSION = "0.3.2"
+Handler.VERSION = "0.3.3"
 
 function Handler.ReadSessionToggle(key, fallback)
     local ok, value = pcall(function() return Config.GetBool(key, fallback) end)
@@ -179,7 +179,7 @@ end
 function N.FindType(name, optional)
     local AppDomain = luanet.import_type("System.AppDomain")
     local assemblies = AppDomain.CurrentDomain:GetAssemblies()
-    for i = 0, assemblies.Length - 1 do
+    for i = assemblies.Length - 1, 0, -1 do
         local t = assemblies[i]:GetType(name)
         if t ~= nil then return t end
     end
@@ -224,13 +224,64 @@ function N.InitializeInterfaces()
     end
     -- Watch for trips started outside Handler even when scheduled fishing is disabled.
     if not N.plugins.autohook then return end
-    local ocean = N.FindType("AutoHook.Modules.Ocean.OceanTripService", not C.EnableFishing)
+    local AppDomain = luanet.import_type("System.AppDomain")
+    local assemblies = AppDomain.CurrentDomain:GetAssemblies()
+    local ahAsm, ahCfgType = nil, nil
+    for i = assemblies.Length - 1, 0, -1 do
+        local asm = assemblies[i]
+        local cfgType = asm:GetType("AutoHook.Presets.Config.Configuration")
+        if cfgType ~= nil then
+            if not ahAsm then ahAsm, ahCfgType = asm, cfgType end
+            local ok, cfg = pcall(function()
+                local prop = cfgType:GetProperty("C")
+                return prop and prop:GetValue(nil)
+            end)
+            if ok and cfg ~= nil then
+                ahAsm, ahCfgType = asm, cfgType
+                break
+            end
+        end
+    end
+    N.AutoHookConfigType = ahCfgType
+    local ocean = ahAsm and ahAsm:GetType("AutoHook.Modules.Ocean.OceanTripService")
+        or N.FindType("AutoHook.Modules.Ocean.OceanTripService", not C.EnableFishing)
     N.OceanRunningProperty = ocean and ocean:GetProperty("Running")
     if C.EnableFishing then
         assert(N.OceanRunningProperty, "AutoHook ocean trip status unavailable")
-        local task = N.FindType("AutoHook.Tasks.OceanTripTask")
+        local task = ahAsm and ahAsm:GetType("AutoHook.Tasks.OceanTripTask")
+            or N.FindType("AutoHook.Tasks.OceanTripTask")
         N.OceanInstanceProperty = assert(task:GetProperty("InOceanFishing"))
     end
+end
+function N.SetAutoHookOcean(enabled)
+    if not N.AutoHookConfigType then
+        N.LogOnly("AutoHook ocean toggle skipped: configuration type unavailable")
+        return false
+    end
+    local ok, err = pcall(function()
+        local prop = N.AutoHookConfigType:GetProperty("C")
+        local cfg = prop and prop:GetValue(nil)
+        assert(cfg ~= nil, "AutoHook configuration unavailable")
+        local trip = assert(cfg.OceanTrip, "AutoHook OceanTrip config unavailable")
+        trip.FullAuto = enabled and true or false
+        if enabled then
+            pcall(function() cfg.AutoOceanFish = true end)
+        end
+        for m in luanet.each(N.AutoHookConfigType:GetMethods()) do
+            if tostring(m.Name) == "Save" and m:GetParameters().Length == 0 then
+                local target = nil
+                if not m.IsStatic then target = cfg end
+                local saved, saveErr = pcall(function() m:Invoke(target, nil) end)
+                if not saved then N.LogOnly("AutoHook config save failed: " .. tostring(saveErr)) end
+                break
+            end
+        end
+    end)
+    if not ok then
+        N.LogOnly("AutoHook ocean toggle failed: " .. tostring(err))
+        return false
+    end
+    return true
 end
 function N.GateRunning()
     return N.GateRunningProperty ~= nil and N.GateRunningProperty:GetValue(nil) == true
@@ -287,9 +338,31 @@ function N.GoToGoldSaucer()
     if N.AtGoldSaucer() then return end
     N.WaitUntil(N.Free,60,"Ready to teleport")
     N.Log("Teleporting to Gold Saucer")
-    Actions.Teleport(62)
-    N.Sleep(2)
-    N.WaitUntil(function() return N.AtGoldSaucer() and N.Free() end,90,"Gold Saucer teleport")
+    local arrived = false
+    for attempt = 1, 3 do
+        if attempt > 1 then
+            N.LogOnly("Retrying Gold Saucer teleport (attempt " .. tostring(attempt) .. ")")
+            N.Sleep(2)
+            N.WaitUntil(N.Free,30,"Ready to retry teleport")
+        end
+        if N.AtGoldSaucer() and N.Free() then arrived = true; break end
+        Actions.Teleport(62)
+        local freeTicks = 0
+        local deadline = os.time() + 90
+        repeat
+            if N.AtGoldSaucer() and N.Free() then arrived = true; break end
+            if N.Free() then
+                freeTicks = freeTicks + 1
+                if freeTicks >= 5 then break end
+            else
+                freeTicks = 0
+            end
+            N.Sleep(1)
+        until os.time() >= deadline
+        if not arrived and N.AtGoldSaucer() and N.Free() then arrived = true end
+        if arrived then break end
+    end
+    assert(arrived, "[Handler] Timeout: Gold Saucer teleport")
     N.Sleep(2)
     N.Log("Arrived in Gold Saucer")
 end
@@ -1748,6 +1821,7 @@ function N.RunRetainers(plan)
         N.Sleep(1)
     end
     N.WaitUntil(function() return N.Free() and not N.BellOccupied() and not N.ARBusy() end,30,"Retainer session exit")
+    N.Sleep(1)
     S.ownsAR=false
     local cleared=N.RetainersReady() == false
     N.SampleQuickExplorations()
@@ -1797,7 +1871,10 @@ function N.RunFishing(slot)
         S.activity="Idle"
         return
     end
-    N.Log("Enabling AutoHook")
+    N.Log("Enabling AutoHook ocean fishing")
+    if not N.SetAutoHookOcean(true) then
+        N.Log("Warning: could not enable AutoHook ocean Full Auto; continuing")
+    end
     IPC.AutoHook.SetPluginState(true)
     local startDeadline=slot+C.FishingLatest+5
     local started=false
@@ -1806,6 +1883,7 @@ function N.RunFishing(slot)
         N.Sleep(1)
     until os.time()>=startDeadline
     if not started then
+        N.SetAutoHookOcean(false)
         IPC.AutoHook.SetPluginState(false)
         N.stats.fishingMissed=N.stats.fishingMissed+1
         N.Log("AutoHook did not start this voyage")
@@ -1823,6 +1901,7 @@ function N.RunFishing(slot)
         if os.time()>=deadline then error("[Handler] Timeout: Ocean fishing trip") end
         N.Sleep(1)
     end
+    N.SetAutoHookOcean(false)
     IPC.AutoHook.SetPluginState(false)
     N.ReturnToInn()
     if boarded then
@@ -2048,12 +2127,16 @@ end
 
 local runAttempt
 
-function N.PlanHoH()
+local travelRetryAt = 0
+
+function N.PlanHoH(now)
+    if (now or os.time()) < travelRetryAt then return nil end
     local travel = N.Territory() == N.RUBY_SEA and 0 or C.HoHTravelBudget
     return { Duration = travel + C.HoHRunBudget }
 end
 
 function N.InitializeHoH()
+    travelRetryAt = 0
     runAttempt, N.OnHoHChat, N.StopHoH = nil, nil, nil
     if not C.EnableHoH then return end
     local ok, active = pcall(function() return InstancedContent.DeepDungeon.IsActive end)
@@ -4418,11 +4501,38 @@ local function GoToKyusei()
             error("Onokoro's aetheryte id looks wrong (" .. tostring(terr) .. "). Start next to Kyusei.")
         end
         Say("Teleporting to Onokoro.")   -- works mounted, flying included
-        Actions.Teleport(ONOKORO)
-        -- the territory doesn't change within the Ruby Sea: wait for the cast, then the load
-        local t = 0
-        while Free() and t < 5 do yield("/wait 0.2"); t = t + 0.2 end
-        Until(function() return Territory() == RUBY_SEA and Free() end, 60, "the teleport to Onokoro")
+        local function ArrivedAtOnokoro()
+            return Free() and Territory() == RUBY_SEA and Dist(KYUSEI_AT) <= 300
+        end
+        local arrived = false
+        for attempt = 1, 3 do
+            if attempt > 1 then
+                N.LogOnly("Retrying Onokoro teleport (attempt " .. tostring(attempt) .. ")")
+                N.Sleep(2)
+            end
+            if not N.WaitFor(Free, 10) then break end
+            if ArrivedAtOnokoro() then arrived = true; break end
+            Actions.Teleport(ONOKORO)
+            local freeTicks = 0
+            local deadline = os.time() + 60
+            repeat
+                if ArrivedAtOnokoro() then arrived = true; break end
+                if Free() then
+                    freeTicks = freeTicks + 1
+                    if freeTicks >= 5 then break end
+                else
+                    freeTicks = 0
+                end
+                N.Sleep(1)
+            until os.time() >= deadline
+            if not arrived and ArrivedAtOnokoro() then arrived = true end
+            if arrived then break end
+        end
+        if not arrived then
+            travelRetryAt = os.time() + 60
+            N.Log("Onokoro travel did not complete. HoH will retry in one minute.")
+            return false
+        end
         -- the zone is up before its NPCs are: give her a few seconds to load in; if she still
         -- isn't there, head for where she stands (she loads in on the way)
         local t2 = 0
@@ -4474,7 +4584,7 @@ return function()
     floorRooms, floorStart, hoardTimer = nil, nil, nil
     DDX.w, DDX.seen = { floor = nil, room = -1 }, {}
     DDX.hoard, DDX.fightLogged = nil, false
-    GoToKyusei()
+    if GoToKyusei() == false then return false end
     local result = Attempt()
     local terr = Territory()
     local diedInRun = IsDead()
@@ -4493,8 +4603,9 @@ function N.RunHoH()
     if not C.EnableHoH then return end
     S.activity = "HoH"
     if not runAttempt then runAttempt = CreateHoHSession() end
-    runAttempt()
-    N.WaitUntil(N.Free, 60, "HoH exit")
+    if runAttempt() ~= false then
+        N.WaitUntil(N.Free, 60, "HoH exit")
+    end
     S.activity = "Idle"
 end
 end)()
@@ -4520,7 +4631,12 @@ function N.Stop()
     S.stopping = true
     if S.ownsGate then pcall(function() if N.GateRunning() then N.GateStop:Invoke(nil,nil) end end) end
     if C.EnableFishing then
-        pcall(function() if not N.FishingRunning() then IPC.AutoHook.SetPluginState(false) end end)
+        pcall(function()
+            if not N.FishingRunning() then
+                N.SetAutoHookOcean(false)
+                IPC.AutoHook.SetPluginState(false)
+            end
+        end)
     end
     if S.activity=="HoH" and N.StopHoH then pcall(N.StopHoH) end
     if S.ownsCleanup and N.StopInventoryCleanup then pcall(N.StopInventoryCleanup) end
@@ -4679,7 +4795,10 @@ function N.Start()
     N.SampleQuickExplorations()
     local nextRetainerSample = os.time() + 30
     N.InitializeAchievements()
-    if C.EnableFishing then IPC.AutoHook.SetPluginState(false) end
+    if C.EnableFishing then
+        N.SetAutoHookOcean(false)
+        IPC.AutoHook.SetPluginState(false)
+    end
     S.stopping = false
     S.started = true
     N.MuteGame()

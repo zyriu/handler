@@ -26,7 +26,10 @@ function N.RunFishing(slot)
         S.activity="Idle"
         return
     end
-    N.Log("Enabling AutoHook")
+    N.Log("Enabling AutoHook ocean fishing")
+    if not N.SetAutoHookOcean(true) then
+        N.Log("Warning: could not enable AutoHook ocean Full Auto; continuing")
+    end
     IPC.AutoHook.SetPluginState(true)
     local startDeadline=slot+C.FishingLatest+5
     local started=false
@@ -35,6 +38,7 @@ function N.RunFishing(slot)
         N.Sleep(1)
     until os.time()>=startDeadline
     if not started then
+        N.SetAutoHookOcean(false)
         IPC.AutoHook.SetPluginState(false)
         N.stats.fishingMissed=N.stats.fishingMissed+1
         N.Log("AutoHook did not start this voyage")
@@ -52,6 +56,7 @@ function N.RunFishing(slot)
         if os.time()>=deadline then error("[Handler] Timeout: Ocean fishing trip") end
         N.Sleep(1)
     end
+    N.SetAutoHookOcean(false)
     IPC.AutoHook.SetPluginState(false)
     N.ReturnToInn()
     if boarded then
