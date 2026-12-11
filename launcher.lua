@@ -1,7 +1,7 @@
 --[=====[
 [[SND Metadata]]
 author: Handler
-version: 0.3.1
+version: 0.3.2
 description: Modular ocean fishing, GATEs, retainers, inventory cleanup and HoH scheduler
 plugin_dependencies: []
 dependencies: []
@@ -56,12 +56,9 @@ configs:
     default: 1
     min: 1
     max: 2
-  SixthSense:
-    section: Heaven-on-High
-    default: false
   StopOnAchievement:
     section: Heaven-on-High
-    description: Stop HoH when the final achievement for the selected mode is earned.
+    description: Stop HoH when For the Hoard VII is earned.
     default: false
   RecordSpots:
     section: Heaven-on-High

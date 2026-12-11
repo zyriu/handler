@@ -147,7 +147,6 @@ h.CFG.EnableHoH, h.CFG.EnableGates, h.CFG.EnableBreaks = true, true, true
 h.NextGate = function() return { ReadyAt = 1000, ReserveAt = 970 } end
 h.LogGatePlan = function() end
 local ordered = { {key = "Gates", plan = h.NextGate}, {key = "HoH", plan = h.PlanHoH} }
-h.CFG.SixthSense = false
 local chosen, chosenPlan = h.ChooseActivity(ordered, 800)
 assert(chosen == ordered[2] and chosenPlan.Deadline == 970)
 assert(h.ChooseActivity(ordered, 840) == nil)
@@ -155,11 +154,9 @@ assert(h.ChooseActivity(ordered, 840) == nil)
 local fillerFirst = { {key = "HoH", plan = h.PlanHoH}, {key = "Gates", plan = h.NextGate} }
 local firstChoice, firstPlan = h.ChooseActivity(fillerFirst, 800)
 assert(firstChoice == fillerFirst[1] and firstPlan.Deadline == nil)
-h.CFG.SixthSense = true
-assert(h.ChooseActivity(ordered, 800) == nil)
 assert(h.ChooseActivity(ordered, 1000) == ordered[1])
 h.breakState.pending = 25
 assert(h.ChooseActivity(ordered, 920).run == h.TakeBreak)
 assert(h.ChooseActivity(ordered, 980) == nil)
 assert(h.ChooseActivity(ordered, 1000) == ordered[1])
-print("Priority, ties, voyage overlaps, disabled modules, gaps, breaks and Sixth Sense budgets passed.")
+print("Priority, ties, voyage overlaps, disabled modules, gaps and breaks passed.")

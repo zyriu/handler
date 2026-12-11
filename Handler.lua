@@ -1,7 +1,7 @@
 --[=====[
 [[SND Metadata]]
 author: Handler
-version: 0.3.1
+version: 0.3.2
 description: Modular ocean fishing, GATEs, retainers, inventory cleanup and HoH scheduler
 plugin_dependencies: []
 dependencies: []
@@ -56,12 +56,9 @@ configs:
     default: 1
     min: 1
     max: 2
-  SixthSense:
-    section: Heaven-on-High
-    default: false
   StopOnAchievement:
     section: Heaven-on-High
-    description: Stop HoH when the final achievement for the selected mode is earned.
+    description: Stop HoH when For the Hoard VII is earned.
     default: false
   RecordSpots:
     section: Heaven-on-High
@@ -92,7 +89,6 @@ Handler.CFG = {
     EnableHoardAchievements = true,
     EnableTankAchievements = false,
     HoardTargetTier = "VII",
-    RequireSixthSense = true,
     TankTargetTier = "VI",
     IncludeLegacyTankMounts = true,
     TankJobPriority = { "PLD", "WAR", "DRK", "GNB" },
@@ -111,7 +107,6 @@ Handler.CFG = {
     RetainerTimeout = 180,
     RetainerRetry = 300,
     HoHRunBudget = 62,
-    HoHSixthSenseBudget = 700, -- includes a 600-second search, entry and exit
     HoHTravelBudget = 90,
     -- Minimum and maximum pause in seconds before each action. { 0, 0 } skips the pause.
     HoHActionDelays = {
@@ -125,7 +120,7 @@ Handler.CFG = {
     PollInterval = 1,
     QuietHoH = true
 }
-Handler.VERSION = "0.3.1"
+Handler.VERSION = "0.3.2"
 
 function Handler.ReadSessionToggle(key, fallback)
     local ok, value = pcall(function() return Config.GetBool(key, fallback) end)
@@ -325,12 +320,12 @@ function N.ResetStats()
         cleanupRuns=0,
         breaks=0, breakSeconds=0, reported=false }
 end
-function N.RecordHoHResult(result, died, sixthSense)
+function N.RecordHoHResult(result, died)
     local s=N.stats
     s.hohRuns=s.hohRuns+1
     if result=="taken" then
         s.hohFound=s.hohFound+1
-        if N.NoteHoardFound then N.NoteHoardFound(sixthSense) end
+        if N.NoteHoardFound then N.NoteHoardFound() end
     end
     if died then s.hohDeaths=s.hohDeaths+1 end
 end
@@ -426,11 +421,6 @@ local HOARD_TIERS = {
     { tier = "VII", id = 3816, name = "For the Hoard VII", target = 30000 },
 }
 
-local BURIED_TIERS = {
-    { tier = "I",  id = 1665, name = "The Trouble with Buried I",  target = 1 },
-    { tier = "II", id = 1666, name = "The Trouble with Buried II", target = 100 },
-}
-
 local TANK_JOBS = {
     PLD = {
         abbr = "PLD", name = "Paladin", classJobId = 19,
@@ -501,7 +491,6 @@ local A = N.achievements
 local bridge = nil
 
 for _, entry in ipairs(HOARD_TIERS) do if entry.id then A.idByName[entry.name] = entry.id end end
-for _, entry in ipairs(BURIED_TIERS) do if entry.id then A.idByName[entry.name] = entry.id end end
 
 local function SliceTiers(tiers, maxTier)
     local out = {}
@@ -1185,46 +1174,31 @@ end
 
 function N.EvaluateHoardAchievements(ctx)
     local tracking = C.EnableHoardAchievements
-    local stopForMode = C.EnableHoH and C.StopOnAchievement
-    local needHoard = tracking or not C.SixthSense
-    local needBuried = (tracking and C.RequireSixthSense) or (stopForMode and C.SixthSense)
+    local stopForFinal = C.EnableHoH and C.StopOnAchievement
     local wanted = {}
-    if needHoard then
-        for _, tier in ipairs(HOARD_TIERS) do wanted[tier.name] = true end
-    end
-    if needBuried then
-        for _, tier in ipairs(BURIED_TIERS) do wanted[tier.name] = true end
-    end
+    for _, tier in ipairs(HOARD_TIERS) do wanted[tier.name] = true end
     local ids = ResolveAchievementIds(wanted)
     local target = tracking and C.HoardTargetTier or "VII"
-    local forTheHoard = needHoard and EvaluateChain(ctx, HOARD_TIERS, target, ids, "hoard") or nil
-    local buried = needBuried and EvaluateChain(ctx, BURIED_TIERS, "II", ids, "hoard") or nil
-    local complete = tracking and forTheHoard.complete and (not C.RequireSixthSense or buried.complete)
-    local modeComplete = false
-    if stopForMode then
-        local tiers = C.SixthSense and BURIED_TIERS or HOARD_TIERS
-        local final = tiers[#tiers]
-        local chain = C.SixthSense and buried or forTheHoard
-        chain.stopTarget = final.target
+    local forTheHoard = EvaluateChain(ctx, HOARD_TIERS, target, ids, "hoard")
+    local complete = tracking and forTheHoard.complete
+    local finalComplete = false
+    if stopForFinal then
+        local final = HOARD_TIERS[#HOARD_TIERS]
+        forTheHoard.stopTarget = final.target
         RegisterWatchNames({final}, ids, "hoard")
-        if chain.current ~= nil then
-            modeComplete = chain.current >= final.target
-        elseif chain.complete then
-            -- A lower configured tier can already be earned while the mode's final tier is pending.
-            modeComplete = chain.target == final.target or bridge.isComplete(ctx, final.id)
+        if forTheHoard.current ~= nil then
+            finalComplete = forTheHoard.current >= final.target
+        elseif forTheHoard.complete then
+            -- A lower configured tier can already be earned while the final tier is pending.
+            finalComplete = forTheHoard.target == final.target or bridge.isComplete(ctx, final.id)
         end
     end
     local state = {
-        complete = complete or (not tracking and modeComplete),
+        complete = complete or (not tracking and finalComplete),
         forTheHoard = forTheHoard,
-        troubleWithBuried = buried,
-        needsSixthSense = buried and not buried.complete or false,
     }
     A.hoard = state
-    local parts = {}
-    if forTheHoard then parts[#parts + 1] = FormatChain(forTheHoard, "For the Hoard") end
-    if buried then parts[#parts + 1] = FormatChain(buried, "The Trouble with Buried") end
-    N.Log("Hoard achievements -> " .. table.concat(parts, " | "))
+    N.Log("Hoard achievements -> " .. FormatChain(forTheHoard, "For the Hoard"))
 
     if complete then
         C.EnableHoH = false
@@ -1233,9 +1207,9 @@ function N.EvaluateHoardAchievements(ctx)
             "Hoard Achievements Complete",
             "All configured Hoard achievements are completed. HoH farming has been disabled for this session."
         )
-    elseif modeComplete then
+    elseif finalComplete then
         C.EnableHoH = false
-        N.Log("Final achievement for this HoH mode is complete. HoH disabled for this session.")
+        N.Log("For the Hoard VII is complete. HoH disabled for this session.")
     end
     return state
 end
@@ -1405,21 +1379,14 @@ local function CountHoardFind(chain)
     end
 end
 
-function N.NoteHoardFound(usedSixthSense)
+function N.NoteHoardFound()
     local h = A.hoard
     if not h then
         if A.available and C.StopOnAchievement and C.EnableHoH then A.pendingRefresh.hoard = true end
         return
     end
     if h.complete then return end
-    if usedSixthSense == nil then
-        local ok, val = pcall(function()
-            return Config and Config.GetBool and Config.GetBool("SixthSense", false) or false
-        end)
-        usedSixthSense = ok and val or false
-    end
     CountHoardFind(h.forTheHoard)
-    if usedSixthSense then CountHoardFind(h.troubleWithBuried) end
 end
 
 function N.OnAchievementChat(msg)
@@ -1451,11 +1418,7 @@ end
 function N.AchievementReportLines()
     local lines = {}
     if C.EnableHoardAchievements and A.hoard then
-        local parts = { FormatChain(A.hoard.forTheHoard, "For the Hoard") }
-        if A.hoard.troubleWithBuried then
-            parts[#parts + 1] = FormatChain(A.hoard.troubleWithBuried, "The Trouble with Buried")
-        end
-        lines[#lines + 1] = "Hoard goal: " .. table.concat(parts, " | ")
+        lines[#lines + 1] = "Hoard goal: " .. FormatChain(A.hoard.forTheHoard, "For the Hoard")
     end
     if C.EnableTankAchievements and A.tank then
         if A.tank.complete then
@@ -2087,8 +2050,7 @@ local runAttempt
 
 function N.PlanHoH()
     local travel = N.Territory() == N.RUBY_SEA and 0 or C.HoHTravelBudget
-    local budget = C.SixthSense and C.HoHSixthSenseBudget or C.HoHRunBudget
-    return { Duration = travel + budget }
+    return { Duration = travel + C.HoHRunBudget }
 end
 
 function N.InitializeHoH()
@@ -2650,7 +2612,7 @@ local function LeaveDuty()
         if not IsDead() and InCombatNow ~= nil and InCombatNow() then
             LogI("In combat: waiting for it to end (or to die) before leaving normally")
             local tw = 0
-            local limit = HOH_DEATH_WAIT or 90
+            local limit = 90
             while InCombatNow() and not IsDead() and Player.IsInDuty and tw < limit do Wait(0.5); tw = tw + 0.5 end
             LogD(string.format("Combat wait over after %.0fs (%s)", tw, IsDead() and "died" or InCombatNow() and "still in combat" or "combat ended"))
             if IsDead() then died = true; WaitForResults() end
@@ -3028,9 +2990,7 @@ local function SpeedUp(target, hoard)
     -- ENEMY_DASH_RADIUS): put it on now, before (more) dashing (a Namazu nearly
     -- caught one; a dash toward it closes in fast). Checked again before each dash.
     local function ConcealIfThreat()
-        -- Sixth Sense holds its first Concealment itself: it hands over a check to run here too,
-        -- so that one also goes on before any dash or Sprint.
-        if PENDING_CONCEAL == nil and not PENDING_HIDE then return DDX.concealHook ~= nil and DDX.concealHook() or false end
+        if PENDING_CONCEAL == nil and not PENDING_HIDE then return false end
         local p = Entity.Player.Position
         local near, why = DDX.ThreatNear(p.X, p.Z, ENEMY_DASH_RADIUS)
         if not near then return false end
@@ -3047,9 +3007,9 @@ local function SpeedUp(target, hoard)
 
     -- With Concealment coming, don't dash near enemies (around us or where we'd land).
     local function SafeToDash()
-        -- No Concealment coming (a magicite-only save, normal mode): dash regardless. A fight just
+        -- No Concealment coming (a magicite-only save): dash regardless. A fight just
         -- means the magicite goes off at the hoard while the coffer is due anyway.
-        if PENDING_CONCEAL == nil and not HOH_DASH_CHECK then return true end
+        if PENDING_CONCEAL == nil then return true end
         -- Would anything notice us over the dash and the ~1.5s of running after it, before
         -- Concealment is on? (Measured ranges and facing, DDX.NOTICE: an enemy facing away
         -- doesn't count; it used to be any enemy within 20y.)
@@ -3745,11 +3705,9 @@ end
 
 -- ============================================================
 -- Combat rules (HeyKupo):
---   1. In combat with a magicite left: use it (both modes), even standing on the hoard; it ends
+--   1. In combat with a magicite left: use it, even standing on the hoard; it ends
 --      combat, so the normal leave works without SND's forced leave.
---   2. Sixth Sense: after a magicite, use a Concealment right away (nothing has aggro after it).
---   3. Sixth Sense: Concealment only (no magicite left) and combat starts: leave the floor.
---      Normal mode: push on to the hoard (a death after discovering it still counts).
+--   2. Without magicite: push on to the hoard (a death after discovering it still counts).
 -- We can't read how many magicite the save holds, so each slot is tried once per floor: if
 -- combat is still on 4s later it didn't work (none left, or more enemies came). A slot that
 -- fails twice in a session isn't tried again (the save's contents are the same every run).
@@ -4161,113 +4119,6 @@ function DD.Nearest(geo, x, z)
     return best, bd and math.sqrt(bd) or nil
 end
 
--- ============================================================
--- Sixth Sense (setting "SixthSense"): hoards WITHOUT Intuition, for "Of the Sixth Sense".
--- The floor's layout area is the group of known spots nearest where the floor starts. Spots
--- within SX.COVER of one standing point share a stop (discovery works from 2.0y: measured
--- see the radius test). Stops are visited by likelihood per second of travel, and the
--- search ends after the number of stops that gives the best hoards per hour, given how long a
--- floor takes to cycle (measured as we go). Then leave and try a fresh floor.
--- Needs a save with Safety (spots are trap spots) and Concealment; magicite as a backup.
--- Logs (SND's config folder): hoh_sixth_floors.csv, hoh_sixth_stops.csv, hoh_sixth_enemies.csv,
--- hoh_sixth_events.csv. Sixth Sense finds are NOT added to the spot list (the search only finds
--- hoards at stops it reaches, so they'd skew the odds toward the already-likely spots).
--- ============================================================
-local SIXTH = C.SixthSense
--- Search over, still fighting: how long to wait for death (then the results screen and the
--- normal leave) before SND's forced leave, a last resort. 90s in both modes (HeyKupo: dying
--- cleanly beats a forced leave; Sixth Sense used 10s before, as one mob can take a while).
-HOH_DEATH_WAIT = 90
-local SX = {}   -- Sixth Sense constants (a table: Lua allows only 200 locals per function)
--- Sixth Sense doesn't leave when attacked or out of Concealment: it keeps going through the
--- planned stops until the hoard, death, or the end.
-SX.TALLY_OFFSET = 100000   -- the tally keeps Sixth Sense runs as territory + this
-SX.COVER = 1.8             -- a spot counts as checked from this close (edge is 2.0y)
-SX.SHUFFLE = 1.9           -- after a stop, step closer to any covered spot farther than this
-SX.WAIT = 1.8              -- seconds per stop: the game needs you in range ~1.2-1.5s before it counts a find
-                          -- (it confirms just after we leave). Not a setting: a missed hoard costs far more
-                          -- than the wait saves.
-SX.MAX_SECONDS = 600       -- give up on a floor after this long, whatever the plan says
-SX.CONFIG_DIR = Svc.PluginInterface.ConfigDirectory.FullName
-SX.FLOORS_FILE = SX.CONFIG_DIR .. "\\hoh_sixth_floors.csv"
-SX.STOPS_FILE = SX.CONFIG_DIR .. "\\hoh_sixth_stops.csv"
-SX.ENEMIES_FILE = SX.CONFIG_DIR .. "\\hoh_sixth_enemies.csv"
-SX.EVENTS_FILE = SX.CONFIG_DIR .. "\\hoh_sixth_events.csv"
-
-local function NowMs()
-    local v = Ms()
-    if v ~= nil then return v end
-    return (os.time() or 0) * 1000
-end
-
-local function AppendCsv(path, header, line)
-    if not RECORD_SPOTS then return end
-    local exists = io.open(path, "r")
-    if exists ~= nil then exists:close() end
-    local f = io.open(path, "a")
-    if f == nil then LogI("WARNING: couldn't write " .. path); return end
-    if exists == nil then f:write(header .. "\n") end
-    f:write(line .. "\n")
-    f:close()
-end
-
--- Session estimates, updated as we go (start from the model's guesses).
-local est = { legT = 0.18 * 60, legD = 60, overT = 25 * 3, overN = 3 }
-local function SecsPerYalm() return est.legT / est.legD end
-local function Overhead() return est.overT / est.overN end
-
--- Spot areas and stops per territory, built once per session.
-local sixthCache = {}   -- terr -> { areas = { {spots, stops, name}... }, ph, cover, spotArea }
-
-local function BuildStops(area)
-    local total = 0
-    for _, s in ipairs(area) do total = total + s.N end
-    if total <= 0 then total = 1 end
-    local cands = {}
-    for _, s in ipairs(area) do table.insert(cands, { X = s.X, Y = s.Y, Z = s.Z }) end
-    local pairMax = (2 * SX.COVER) ^ 2
-    for i = 1, #area do
-        for j = i + 1, #area do
-            local a, b = area[i], area[j]
-            if (a.X - b.X) ^ 2 + (a.Z - b.Z) ^ 2 <= pairMax then
-                table.insert(cands, { X = (a.X + b.X) / 2, Y = (a.Y + b.Y) / 2, Z = (a.Z + b.Z) / 2 })
-            end
-        end
-    end
-    local r2 = SX.COVER ^ 2
-    local cov = {}
-    for ci, c in ipairs(cands) do
-        local l = {}
-        for i, s in ipairs(area) do
-            if (s.X - c.X) ^ 2 + (s.Z - c.Z) ^ 2 <= r2 then table.insert(l, i) end
-        end
-        cov[ci] = l
-    end
-    local left, nleft, stops = {}, #area, {}
-    for i = 1, #area do left[i] = true end
-    while nleft > 0 do
-        local best, bestW = nil, -1
-        for ci, l in ipairs(cov) do
-            local w = 0
-            for _, i in ipairs(l) do if left[i] then w = w + area[i].N + 0.001 end end
-            if w > bestW then best, bestW = ci, w end
-        end
-        local c = cands[best]
-        local st = { X = c.X, Y = c.Y, Z = c.Z, W = 0, Spots = {} }
-        for _, i in ipairs(cov[best]) do
-            if left[i] then
-                left[i] = false
-                nleft = nleft - 1
-                st.W = st.W + area[i].N
-                table.insert(st.Spots, area[i])
-            end
-        end
-        st.W = st.W / total
-        table.insert(stops, st)
-    end
-    return stops
-end
-
 -- Known hoard spots (shipped data: HeyKupo's normal runs, with Intuition, so the counts are unbiased).
 -- {territory, x, y, z, finds}; 241 spots, 3346 finds. Combined with your own
 -- hoh_hoard_spots.csv if you record spots (RecordSpots): per spot, the larger count is used.
@@ -4355,8 +4206,10 @@ local SHIPPED_SPOTS = {
     { 771, 444.31, -0.00, -367.27, 10 }
 }
 
-local function SixthData(terr)
-    if sixthCache[terr] ~= nil then return sixthCache[terr] end
+local spotCache = {}
+
+local function SpotData(terr)
+    if spotCache[terr] ~= nil then return spotCache[terr] end
     -- Shipped spots, plus your own recorded ones (RecordSpots): the larger count per spot, so
     -- nothing is counted twice; spots only you have found are added.
     local all = {}
@@ -4373,32 +4226,24 @@ local function SixthData(terr)
             elseif sp.N > same.N then same.X, same.Y, same.Z, same.N = sp.X, sp.Y, sp.Z, sp.N end
         end
     end
-    local data = { ph = 0.45, cover = 0.95, spots = all, roomOf = {} }
-    local finds, once = 0, 0
-    for _, sp in ipairs(all) do
-        finds = finds + sp.N
-        if sp.N == 1 then once = once + 1 end
-    end
-    if finds > 0 then data.cover = 1 - once / finds end
-    local t = LoadTally()[terr]
-    if t ~= nil and t.runs >= 200 then data.ph = t.hoard_floors / t.runs end
-    LogI(string.format("Spot data: %d known spots; hoard on %.0f%% of floors, spot list covers ~%.0f%% of hoards", #all, 100 * data.ph, 100 * data.cover))
-    sixthCache[terr] = data
+    local data = { spots = all, roomOf = {} }
+    LogI(string.format("Spot data: %d known spots loaded", #all))
+    spotCache[terr] = data
     return data
 end
 
 -- Room (1..25) of each known spot in this tileset: the nearest room center, if within
--- SX.ROOM_MAX (spots of the other tileset's area are far from all of this one's rooms).
-SX.ROOM_MAX = 45
+-- DD.ROOM_MAX (spots of the other tileset's area are far from all of this one's rooms).
+DD.ROOM_MAX = 45
 local function SpotRooms(data, tileset, geo)
     if data.roomOf[tileset] ~= nil then return data.roomOf[tileset] end
     local m, n = {}, 0
     for _, sp in ipairs(data.spots) do
         local r, d = DD.Nearest(geo, sp.X, sp.Z)
-        if r ~= nil and d <= SX.ROOM_MAX then m[sp] = r; n = n + 1 end
+        if r ~= nil and d <= DD.ROOM_MAX then m[sp] = r; n = n + 1 end
     end
     data.roomOf[tileset] = m
-    LogI(string.format("Sixth Sense: tileset %s: %d spots placed in rooms", tileset, n))
+    LogD(string.format("Spot data: tileset %s: %d spots placed in rooms", tileset, n))
     return m
 end
 
@@ -4415,7 +4260,7 @@ function HOH_EXPLORE_ROOMS(found)
     if fl == nil or fl.floor == nil or fl.floor < 11 or fl.floor > 19 then return false end
     local geo = HOH11[fl.tileset]
     if geo == nil then return false end
-    local data = SixthData(Svc.ClientState.TerritoryType)
+    local data = SpotData(Svc.ClientState.TerritoryType)
     local roomOf = SpotRooms(data, fl.tileset, geo)
     local flags = {}
     for i = 1, 25 do flags[i] = fl.rooms[i] or 0 end
@@ -4480,960 +4325,13 @@ function HOH_EXPLORE_ROOMS(found)
     return false
 end
 
--- Visit order from `from` (in room fromRoom), and how many stops to do. Travel between rooms is
--- measured through the doorways along the floor's real exits (`legLen(ax, az, aRoom, stop)`).
--- Each step looks two stops ahead: it picks the next stop of the best pair by (likelihood of
--- both) / (time to do both), so a good stop next to us isn't skipped for a slightly better one
--- farther away.
-local function PlanRoute(stops, from, fromRoom, ph, cover, legLen)
-    local spy, over = SecsPerYalm(), Overhead()
-    local n = #stops
-    local used, order = {}, {}
-    local px, pz, pr, t = from.X, from.Z, fromRoom, 0
-    local function Dt(ax, az, ar, b) return legLen(ax, az, ar, b) * spy + SX.WAIT end
-    for step = 1, n do
-        local best, bestV = nil, -1
-        for i = 1, n do
-            if not used[i] then
-                local si = stops[i]
-                local dti = Dt(px, pz, pr, si)
-                local v = si.W / dti
-                if step < n then
-                    for j = 1, n do
-                        if j ~= i and not used[j] then
-                            local sj = stops[j]
-                            local vij = (si.W + sj.W) / (dti + Dt(si.X, si.Z, si.room, sj))
-                            if vij > v then v = vij end
-                        end
-                    end
-                end
-                if v > bestV then best, bestV = i, v end
-            end
-        end
-        used[best] = true
-        t = t + Dt(px, pz, pr, stops[best])
-        px, pz, pr = stops[best].X, stops[best].Z, stops[best].room
-        table.insert(order, { stop = stops[best], t = t })
-    end
-    -- The greedy order above can zigzag (a pair by the exit, a 180 to the far wall,
-    -- and back past the pair). Improve it directly on what we're after, hoards per hour with
-    -- the best stop count, by reversing segments and moving single stops while that helps.
-    -- Leg times between all stops are worked out once (index 0 = where we start).
-    local D = {}
-    for a = 0, n do
-        D[a] = {}
-        local ax, az, ar
-        if a == 0 then ax, az, ar = from.X, from.Z, fromRoom else ax, az, ar = stops[a].X, stops[a].Z, stops[a].room end
-        for b = 1, n do if b ~= a then D[a][b] = Dt(ax, az, ar, stops[b]) end end
-    end
-    local function Rate(seq)   -- best stop count and its rate for an order (list of stop indexes)
-        local bK, bR = 1, -1
-        local cumW, eFound, tt, prev = 0, 0, 0, 0
-        for k, i in ipairs(seq) do
-            tt = tt + D[prev][i]; prev = i
-            cumW = cumW + stops[i].W
-            eFound = eFound + ph * cover * stops[i].W * tt
-            local pk = ph * cover * cumW
-            local r = pk / (over + eFound + (1 - pk) * tt)
-            if r > bR then bK, bR = k, r end
-        end
-        return bK, bR
-    end
-    local idx = {}
-    for _, o in ipairs(order) do
-        for i = 1, n do if stops[i] == o.stop then table.insert(idx, i); break end end
-    end
-    local _, greedyRate = Rate(idx)
-    local _, cur = Rate(idx)
-    local improved, passes = true, 0
-    while improved and passes < 30 do
-        improved, passes = false, passes + 1
-        for i = 1, n - 1 do
-            for j = i + 1, n do
-                -- 2-opt: reverse idx[i..j]
-                local cand = {}
-                for q = 1, i - 1 do cand[q] = idx[q] end
-                for q = i, j do cand[q] = idx[j - (q - i)] end
-                for q = j + 1, n do cand[q] = idx[q] end
-                local _, r = Rate(cand)
-                if r > cur + 1e-12 then idx, cur, improved = cand, r, true end
-                -- move the stop at i to just after j
-                cand = {}
-                for q = 1, n do if q ~= i then table.insert(cand, idx[q]) end if q == j then table.insert(cand, idx[i]) end end
-                _, r = Rate(cand)
-                if r > cur + 1e-12 then idx, cur, improved = cand, r, true end
-                -- move the stop at j to just before i (e.g. a less likely spot right on the way:
-                -- worth the stop if its odds beat the time it costs)
-                cand = {}
-                for q = 1, n do if q == i then table.insert(cand, idx[j]) end if q ~= j then table.insert(cand, idx[q]) end end
-                _, r = Rate(cand)
-                if r > cur + 1e-12 then idx, cur, improved = cand, r, true end
-            end
-        end
-    end
-    order = {}
-    local tt, prev = 0, 0
-    for _, i in ipairs(idx) do
-        tt = tt + D[prev][i]; prev = i
-        table.insert(order, { stop = stops[i], t = tt })
-    end
-    local bestK, bestRate = Rate(idx)
-    return order, bestK, bestRate * 3600, greedyRate * 3600
-end
-
--- Sprint for the move ahead: out of combat only when it's worth it (lasts 20s, 60s cooldown;
--- short hops between neighbouring stops would waste most of it standing at stops); in combat
--- (10s) whenever it's ready.
-SX.SPRINT_MIN = 15
-local function QuickSprint(trip, inCombat)
-    -- Out of combat, not for trips too short to dash either (a dash would overshoot the mark, so
-    -- neither fires). trip = true: right after a dash, always.
-    if not inCombat and trip ~= true then
-        local min = SX.SPRINT_MIN
-        local d = CurrentDash()
-        if d ~= nil then min = math.max(min, d.range + DASH_MARGIN) end
-        if (trip or 0) < min then return end
-    end
-    if HasStatus(SPRINT_STATUS) == false and ActionReady(3) == true then
-        yield('/ac "' .. SPRINT_NAME .. '"')
-    end
-end
-
-local function SixthFound() return discovered or FindObject(HOARD_COFFER_ID) ~= nil end
-
--- Concealment wears off after ~60s (seen). Its status ID is learned the first time: the
--- status that appears right after using it. Then, when it's gone, the next Concealment is used;
--- if none takes, we're out and the floor ends.
-function DD.StatusIds()
-    local ids = {}
-    pcall(function()
-        for st in luanet.each(Svc.Objects.LocalPlayer.StatusList) do
-            if st ~= nil and st.StatusId ~= 0 then ids[st.StatusId] = true end
-        end
-    end)
-    collectgarbage("collect")
-    collectgarbage("collect")
-    return ids
-end
-DD.concealStatus = nil
-SX.LEAVE_SECS = 2         -- to start the leave after the search ends (a direct call, no menu), with a second to spare
-SX.RENEW_FOR_PATROL = 15  -- renew early (anywhere) if a patrol is coming and Concealment has less than this left
-SX.CONCEAL_ENEMY = 25    -- first Concealment goes on early if an enemy comes this close before the first hallway
-SX.RENEW_MARGIN = 5      -- renew Concealment at the last hallway that still reaches the next one with this many
-                          -- seconds left (as late as possible: each renewal costs time)
--- Use a Concealment and check it took: a status with ~60s on it appears (or the known one is
--- refreshed). Learns the status ID the first time. Nothing is assumed to be on the save.
-SX.MAG_HOLD_HP = 30    -- attacked on the way: magicite at the next stop, unless HP drops under this %
-SX.MAG_CONFIRM = 1.0   -- seconds to wait for a magicite's status before sending it again (seen 0.3-0.7s)
--- A status that wasn't in `before` (Sprint aside), or nil.
-function DD.NewStatus(before)
-    for id in pairs(DD.StatusIds()) do
-        if not before[id] and id ~= SPRINT_STATUS then return id end
-    end
-    return nil
-end
--- Potions picked up this macro run (magicite kills drop them): Super-Potion, then
--- Max-Potion. Only ones over the count at the start are used, so your own stock isn't touched.
-SX.POTIONS = { 23167, 13637 }   -- Super-Potion, Max-Potion (the log shows their names)
-SX.POTION_AT = 50               -- drink when HP is under this % in a fight
-SX.potBase = nil                -- counts when the macro started
-function DD.ItemCount(id)
-    local ok, n = pcall(function() return Inventory.GetItemCount(id) + Inventory.GetHqItemCount(id) end)
-    return ok and n or nil
-end
-function DD.HpPct()
-    local ok, v = pcall(function() return Entity.Player.HealthPercent end)
-    return ok and v or nil
-end
-function DD.TryConceal()
-    if DDX.PomCount(POM.concealment) == 0 then return false end   -- known: none left
-    local before = DD.StatusIds()
-    local leftBefore = DD.concealStatus ~= nil and DD.StatusLeft(DD.concealStatus) or nil
-    local count = DDX.PomCount(POM.concealment)
-    DDX.Use(PomCmd(POM.concealment))
-    -- A press during an animation lock (Sprint, a dash) is ignored: if the count hasn't dropped
-    -- after 0.75s, press again (two floors lost 5s waiting on an ignored press, then
-    -- got caught; it went on as Sprint had just been used).
-    local sincePress = 0
-    for _ = 1, 6 do
-        Wait(0.25); sincePress = sincePress + 0.25
-        if DDX.PomCount(POM.concealment) < count then break end
-        if sincePress >= 0.75 then
-            LogD("Concealment didn't register; pressing again")
-            DDX.Use(PomCmd(POM.concealment)); sincePress = 0
-        end
-    end
-    for _ = 1, 12 do   -- up to ~3s more (it showed up ~1.5s after use in renewals)
-        if DD.concealStatus ~= nil then
-            local l = DD.StatusLeft(DD.concealStatus)
-            if l ~= nil and l > 45 and (leftBefore == nil or l > leftBefore + 5) then return true end
-        else
-            for id in pairs(DD.StatusIds()) do
-                if not before[id] and id ~= SPRINT_STATUS and (DD.StatusLeft(id) or 0) > 45 then
-                    DD.concealStatus = id
-                    LogD("Concealment status: " .. id .. " (" .. (GameText("Status", id, "Name") or "?") .. ")")
-                    return true
-                end
-            end
-        end
-        Wait(0.25)
-    end
-    return false
-end
-function DD.StatusLeft(id)
-    local left = nil
-    pcall(function()
-        for st in luanet.each(Svc.Objects.LocalPlayer.StatusList) do
-            if st ~= nil and st.StatusId == id then left = st.RemainingTime; break end
-        end
-    end)
-    collectgarbage("collect")
-    collectgarbage("collect")
-    return left
-end
-
--- One floor without Intuition. Returns "taken", "none", "aggro" or "died", plus search seconds.
-local floorNo = 0
-local function AttemptSixth()
-    floorNo = floorNo + 1
-    local fid = os.date("!%Y-%m-%dT%H:%M:%SZ") .. "#" .. floorNo
-    SAFETY_USED = false
-    STEALTH = false
-    PENDING_CONCEAL = nil
-    PENDING_HIDE = false
-    floorMagicTried = {}
-    for k, v in pairs(lastDash) do
-        if v == true then lastDash[k] = nil end
-    end
-    discovered = false
-    EnterWithSave()
-    WaitUntil(function() return InDeepDungeon() and Player.Available and not Player.IsBusy end, 120, "floor load")
-    local p0 = Entity.Player.Position
-    floorStart = { X = p0.X, Z = p0.Z }
-    WaitUntil(DDX.FloorReady, 15, "deep dungeon floor")
-    Wait(0.5)
-
-    if V3 == nil then error("Sixth Sense needs vnavmesh positions (System.Numerics.Vector3), which couldn't be loaded") end
-    local terr = Territory()
-    local data = SixthData(terr)
-    if #data.spots == 0 then
-        LogI("Sixth Sense: no hoard spots recorded for this floor (territory " .. terr .. "); run normally with RecordSpots first")
-        return "none", 0
-    end
-    -- The floor's layout (from SND): which rooms exist, their exits, our room. Only spots in rooms
-    -- that exist and that we can reach count; stops are built from those, weighted by finds.
-    local fl = FloorLayout()
-    local geo = fl ~= nil and fl.floor ~= nil and fl.floor >= 11 and fl.floor <= 19 and HOH11[fl.tileset] or nil
-    if geo == nil then
-        LogI("Sixth Sense: no room data for this floor (only HoH floors 11-19 so far); leaving")
-        return "none", 0
-    end
-    if SX.potBase == nil then
-        SX.potBase = {}
-        for _, id in ipairs(SX.POTIONS) do
-            SX.potBase[id] = DD.ItemCount(id) or 0
-            LogD(string.format("Potions: %s x%d at the start", tostring(GameText("Item", id, "Name")), SX.potBase[id]))
-        end
-    end
-    if not SX.steelNamed then
-        SX.steelNamed = true
-        LogD("Pomander " .. POM.steel .. " is " .. tostring(GameText("DeepDungeonItem", POM.steel, "Name")))
-    end
-    if fl.floor ~= 11 and not SX.warned11 then
-        SX.warned11 = true
-        LogI("Sixth Sense is made and tested for a floor 11 save (Concealment, magicite, Safety); on floor " .. fl.floor .. " your mileage may vary")
-    end
-    local flags = {}
-    for i = 1, 25 do flags[i] = fl.rooms[i] or 0 end
-    local myRoom = (fl.me or -1) + 1
-    if myRoom < 1 or flags[myRoom] == 0 then myRoom = DD.Nearest(geo, floorStart.X, floorStart.Z) end
-    local roomOf = SpotRooms(data, fl.tileset, geo)
-    local cand, roomsHere = {}, 0
-    for i = 1, 25 do if flags[i] > 0 then roomsHere = roomsHere + 1 end end
-    for _, sp in ipairs(data.spots) do
-        local r = roomOf[sp]
-        -- Never the room we start in: 0 of 251 hoards were there (~60 expected otherwise).
-        if r ~= nil and r ~= myRoom and flags[r] > 0 and DD.Path(flags, myRoom, r) ~= nil then table.insert(cand, sp) end
-    end
-    if #cand == 0 then
-        LogI("Sixth Sense: no known spots in this floor's rooms; leaving")
-        return "none", 0
-    end
-    -- Spot odds on this floor: the hoard's room looks like a uniform pick among the floor's rooms
-    -- (that have known spots), then a spot within it by how often it's been found there. Checked
-    -- against 251 finds with layouts: scores as well as correcting for how often each room
-    -- appears, and better than raw counts.
-    local roomTotal, roomList = {}, {}
-    for _, sp in ipairs(cand) do
-        local r = roomOf[sp]
-        if roomTotal[r] == nil then roomTotal[r] = 0; table.insert(roomList, r) end
-        roomTotal[r] = roomTotal[r] + sp.N
-    end
-    local weighted = {}
-    for _, sp in ipairs(cand) do
-        local r = roomOf[sp]
-        table.insert(weighted, { X = sp.X, Y = sp.Y, Z = sp.Z, room = r,
-                                 N = 1000 * sp.N / roomTotal[r] / #roomList })
-    end
-    local stops = BuildStops(weighted)
-    for _, st in ipairs(stops) do st.room = st.Spots[1].room end
-    -- Doorway waypoints between every pair of rooms on this floor (cached), and leg lengths.
-    local wpCache = {}
-    local function Waypoints(ra, rb)
-        local key = ra * 32 + rb
-        if wpCache[key] == nil then wpCache[key] = DD.Waypoints(geo, flags, ra, rb) or false end
-        return wpCache[key] or nil
-    end
-    local function LegLen(ax, az, ar, b)
-        local wps = (ar == b.room) and {} or Waypoints(ar, b.room)
-        if wps == nil then return 1000 end
-        local len, x, z = 0, ax, az
-        for _, w in ipairs(wps) do
-            len = len + math.sqrt((w[1] - x) ^ 2 + (w[2] - z) ^ 2)
-            x, z = w[1], w[2]
-        end
-        return len + math.sqrt((b.X - x) ^ 2 + (b.Z - z) ^ 2)
-    end
-    local order, k, rate, greedyRate = PlanRoute(stops, floorStart, myRoom, data.ph, data.cover, LegLen)
-    LogD(string.format("Route: model %.1f hoards/h after reordering (greedy order: %.1f)", rate, greedyRate))
-    local planW = 0
-    for i = 1, k do planW = planW + order[i].stop.W end
-    local area = { name = fl.tileset .. ":" .. roomsHere }
-    LogI(string.format("Sixth Sense floor %d: tileset %s, %d rooms (%d with known spots), %d spots in them -> plan %d of %d stops (%.0f%% of their hoards, ~%.0fs), model %.1f hoards/h",
-        floorNo, fl.tileset, roomsHere, #roomList, #cand, k, #order, 100 * planW, order[k].t, rate))
-
-    -- Protection: only what the Protection setting names; nothing else is assumed to be on the
-    -- save (a save has Inferno and no Concealment). Concealment: held for the
-    -- first hallway. Magicite isn't stealth: keep it for when something attacks (a hit or two
-    -- does little, and clearing enemies then keeps them away longer). Safety now.
-    SafetyNow()
-    -- Not Concealment in the dropdown: use one anyway out of combat if the save has one.
-    if DDX.PomCount(POM.concealment) > 0 then PENDING_CONCEAL = PomCmd(POM.concealment) end
-    -- Hold Concealment back for the first hallway (no traps or stationary enemies there, only the
-    -- odd patrol): it goes on mid-hallway, so its ~60s start where the search does.
-    local heldConceal = PENDING_CONCEAL
-    -- Checked by SpeedUp before each dash and before Sprint: an enemy close (or a Namazu coming)
-    -- before the first hallway puts the first Concealment on now, before moving faster.
-    DDX.concealHook = function()
-        if heldConceal == nil or STEALTH or InCombat() then return false end
-        local p = Entity.Player.Position
-        local near, why = DDX.ThreatNear(p.X, p.Z, SX.CONCEAL_ENEMY)
-        if not near then return false end
-        LogD("Concealment first: " .. why)
-        STEALTH = DD.TryConceal()
-        if STEALTH or DDX.PomCount(POM.concealment) == 0 then heldConceal = nil end
-        return STEALTH
-    end
-    PENDING_CONCEAL = nil
-    PENDING_HIDE = false
-    local hallwayDone = false   -- reached the first hallway (Concealment goes on while walking it)
-    local inHallway = false     -- walking a hallway right now (passed its midpoint, not at the stop yet)
-    HOH_DASH_CHECK = true       -- dashes check for enemies even with Concealment held back
-    if not USE_SAFETY then LogI("WARNING: Sixth Sense without Safety: hoard spots are trap spots") end
-
-    local t0 = NowMs()
-    local function Secs() return (NowMs() - t0) / 1000 end
-    local enemies, events = {}, {}
-    table.insert(events, string.format("%s,0.0,layout,%s room %d: %s", fid, fl.tileset, myRoom, table.concat(flags, ";")))
-    local combats, magicites = 0, 0
-    local function Event(kind, detail)
-        if not RECORD_SPOTS and C.QuietHoH then return end
-        table.insert(events, string.format("%s,%.1f,%s,%s", fid, Secs(), kind, detail or ""))
-        LogD(string.format("Sixth Sense event %.1fs: %s %s", Secs(), kind, detail or ""))
-    end
-    -- Enemy tracking: first seen, closest approach, how far each moved (patrols move).
-    local function ScanEnemies()
-        local me = Entity.Player.Position
-        local now = Secs()
-        pcall(function()
-            for obj in luanet.each(Svc.Objects) do
-                if obj ~= nil and string.find(tostring(obj.ObjectKind), "BattleNpc", 1, true)
-                   and obj.SubKind == 5 and not obj.IsDead and obj.IsTargetable then
-                    local id = tostring(obj.EntityId)
-                    local p = obj.Position
-                    local d = math.sqrt((p.X - me.X) ^ 2 + (p.Z - me.Z) ^ 2)
-                    local e = enemies[id]
-                    if e == nil then
-                        enemies[id] = { base = obj.BaseId, t = now, x = p.X, z = p.Z, d = d, minD = d, minT = now,
-                                        lx = p.X, lz = p.Z, moved = 0, last = now }
-                    else
-                        e.moved = e.moved + math.sqrt((p.X - e.lx) ^ 2 + (p.Z - e.lz) ^ 2)
-                        e.lx, e.lz, e.last = p.X, p.Z, now
-                        if d < e.minD then e.minD, e.minT = d, now end
-                    end
-                end
-            end
-        end)
-        collectgarbage("collect")
-        collectgarbage("collect")
-    end
-    local lastScan = -1
-    local baseStatus = DD.StatusIds()
-    local concealOn, conceals = nil, 0
-    local inCombatSeen = false
-    local noConcealLeft = heldConceal == nil   -- this floor: no Concealment to use
-    local magiciteGone = false    -- this floor: magicite tried and none worked (none left)
-    local mag = { slot = nil, t = 0, dash = false, dashCheck = 0, sprintAfterDash = false, sadT = 0 }   -- magicite in use, dash/Sprint timing
-    -- Checks while moving or waiting: returns nil, "found", "died", "aggro" or "unprotected".
-    -- Seconds from here to the next hallway point on the planned route, or nil when there isn't
-    -- one (then also the seconds to finish the planned stops). Rough: straight lines between the
-    -- route's points at the measured walking pace, plus the wait at each stop.
-    local function NextHall()
-        local R = mag.route
-        if R == nil then return nil, 0 end
-        local spy = SecsPerYalm()
-        local p = Entity.Player.Position
-        local x, z, t = p.X, p.Z, 0
-        local w = R.wps[R.wi + 1]
-        if w ~= nil then return math.sqrt((w[1] - x) ^ 2 + (w[2] - z) ^ 2) * spy, nil end
-        local prevRoom = order[R.i].stop.room
-        for j = R.i, k do
-            local st = order[j].stop
-            if j > R.i and st.room ~= prevRoom then
-                local w1 = (Waypoints(prevRoom, st.room) or {})[1]
-                if w1 ~= nil then return t + math.sqrt((w1[1] - x) ^ 2 + (w1[2] - z) ^ 2) * spy, nil end
-            end
-            t = t + math.sqrt((st.X - x) ^ 2 + (st.Z - z) ^ 2) * spy + SX.WAIT
-            x, z, prevRoom = st.X, st.Z, st.room
-        end
-        return nil, t
-    end
-    local function Tick()
-        if IsDead() then return "died" end
-        if SixthFound() then return "found" end
-        -- Last protection running out, and nothing left to get out of a fight with (no
-        -- Concealment, no magicite) while stops remain: finish the stop we're headed to only if
-        -- there's time to get there, wait there, and start leaving with a second to spare;
-        -- otherwise leave now, still concealed (searching on unprotected found 4
-        -- hoards in 37 floors and died on 15; a leave, once started, can't be stopped by aggro).
-        if STEALTH and DD.concealStatus ~= nil and not InCombat() and mag.stopX ~= nil then
-            local left = DD.StatusLeft(DD.concealStatus)
-            if left ~= nil and left > 0 and left <= 60 and DDX.PomCount(POM.concealment) == 0
-               and DDX.MagCount(0) == 0 and DDX.MagCount(1) == 0 and DDX.MagCount(2) == 0
-               and order[k] ~= nil and order[k].t - Secs() > left then
-                local p = Entity.Player.Position
-                local d = math.sqrt((mag.stopX - p.X) ^ 2 + (mag.stopZ - p.Z) ^ 2)
-                local need = d * SecsPerYalm() * 1.3 + SX.WAIT + SX.LEAVE_SECS   -- path ~30% longer than straight
-                if left < need then
-                    Event("exit", string.format("leaving with %.0fs of Concealment left (the next stop needs ~%.0fs): none left after it, no magicite",
-                        left, need))
-                    return "unprotected"
-                end
-            end
-        end
-        -- A patrol on its way and Concealment due for renewal soon anyway: renew now, while it's
-        -- still far off (a Namazu walked into the hallway as Concealment was renewed
-        -- there with 8s left; using a pomander drops Concealment for a moment, and it was 3y away).
-        if STEALTH and DD.concealStatus ~= nil and not noConcealLeft and not InCombat()
-           and Secs() - (mag.patrolScan or -1) >= 0.5 then
-            mag.patrolScan = Secs()
-            local left = DD.StatusLeft(DD.concealStatus)
-            if left ~= nil and left > 0 and left < SX.RENEW_FOR_PATROL then
-                local p = Entity.Player.Position
-                local near, why = DDX.ThreatNear(p.X, p.Z, 0, true)   -- a patrol walking toward us
-                -- ...and nothing close by that the moment without Concealment would wake (an
-                -- enemy 6y away did, on an early renewal for a Namazu still 38y off).
-                if near and DDX.PomCount(POM.concealment) > 0 and DDX.NoticedAt(DDX.Enemies(), p.X, p.Z) == nil then
-                    DDX.Use(PomCmd(POM.concealment))
-                    Wait(POM_ANIM_SECONDS)
-                    local after = DD.StatusLeft(DD.concealStatus)
-                    if after ~= nil and after > left + 10 then
-                        concealOn = Secs(); conceals = conceals + 1
-                        Event("concealment", string.format("renewed early with %.0fs left: %s", left, why))
-                    else
-                        Event("concealment", string.format("early renewal didn't take (%.0fs left): %s", left, why))
-                    end
-                end
-            end
-        end
-        -- Renew early, in a hallway (only the odd patrol there), rather than mid-room when it runs out.
-        if inHallway and STEALTH and DD.concealStatus ~= nil and not noConcealLeft and not InCombat() and DDX.PomCount(POM.concealment) == 0 then
-            noConcealLeft = true
-            Event("concealment", "none left (count)")
-        end
-        if inHallway and STEALTH and DD.concealStatus ~= nil and not noConcealLeft and not InCombat() then
-            local left = DD.StatusLeft(DD.concealStatus)
-            -- Renew here only if it wouldn't last to the next hallway with a margin; if this is
-            -- the route's last hallway, only if it wouldn't last to the end of the search.
-            local renew = false
-            if left ~= nil and left > 0 then
-                local eta, rest = NextHall()
-                if eta ~= nil then renew = left - eta < SX.RENEW_MARGIN else renew = left < rest end
-                -- The next one covers the rest of the search anyway: renew here rather than
-                -- stretching this one to the last hallway it can reach. Plan time
-                -- +15%: floors run a little slower than planned.
-                local remaining = order[k] ~= nil and (order[k].t - Secs()) * 1.15 or nil
-                if not renew and remaining ~= nil and left < remaining and remaining <= 60 - SX.RENEW_MARGIN then
-                    renew = true
-                    LogD(string.format("Concealment: %.0fs left, the next one covers the rest (~%.0fs): renewing here", left, remaining))
-                end
-                if not renew then
-                    inHallway = false   -- decided for this hallway
-                    LogD(string.format("Concealment: %.0fs left, next hallway in ~%s: no renewal here", left,
-                        eta and string.format("%.0fs", eta) or ("none (search ends in ~" .. string.format("%.0fs)", rest))))
-                end
-            end
-            if renew then
-                local p = Entity.Player.Position
-                local e, nearest = DDX.NoticedAt(DDX.Enemies(), p.X, p.Z)
-                if e ~= nil then
-                    -- Something would see the moment without Concealment: wait (still in the
-                    -- hallway, checked again next time).
-                    if not mag.renewHeld then
-                        mag.renewHeld = true
-                        Event("concealment", string.format("renewal held: %s %.0fy away (%.0fs left)", e.name, nearest or 0, left))
-                    end
-                    renew = false
-                end
-            end
-            if renew then
-                mag.renewHeld = nil
-                inHallway = false
-                DDX.Use(PomCmd(POM.concealment))
-                Wait(POM_ANIM_SECONDS)
-                local after = DD.StatusLeft(DD.concealStatus)
-                if after ~= nil and after > left + 10 then
-                    concealOn = Secs(); conceals = conceals + 1
-                    Event("concealment", string.format("renewed in a hallway with %.0fs left (now %.0fs)", left, after))
-                elseif DDX.PomCount(POM.concealment) == 0 then
-                    noConcealLeft = true
-                    Event("concealment", string.format("none left (tried with %.0fs left)", left))
-                else
-                    Event("concealment", string.format("renewal didn't take (%.0fs left, still have one)", left))
-                end
-            end
-        end
-        -- First Concealment: in the first hallway, or right away if an enemy comes within
-        -- SX.CONCEAL_ENEMY yalms first (better a second less of it than being caught
-        -- as it goes on: 5 of 60 floors were).
-        local enemyNear = false
-        if heldConceal ~= nil and not hallwayDone and Secs() - (mag.concealScan or -1) >= 0.5 then
-            mag.concealScan = Secs()
-            local p = Entity.Player.Position
-            local why
-            enemyNear, why = DDX.ThreatNear(p.X, p.Z, SX.CONCEAL_ENEMY)
-            if enemyNear then LogD("Concealment now: " .. why) end
-        end
-        if heldConceal ~= nil and (hallwayDone or enemyNear or Secs() > 15) and not InCombat() then
-            LogD(string.format("Protection: Pomander of Concealment (first hallway, %.1fs)", Secs()))
-            mag.concealTries = (mag.concealTries or 0) + 1
-            if mag.concealTries >= 3 then heldConceal = nil end   -- last try either way
-            STEALTH = DD.TryConceal()
-            if STEALTH then
-                heldConceal = nil
-            elseif DDX.PomCount(POM.concealment) == 0 then
-                heldConceal = nil
-                noConcealLeft = true
-                Event("concealment", "none on the save, searching on (magicite if attacked)")
-            else
-                -- Still have it: it didn't take (caught as it went on: 5 of 60 floors, all in a
-                -- fight that same second). Keep it for when we're out of combat again.
-                Event("concealment", InCombat() and "didn't take: caught as it went on" or "didn't take; will try again")
-            end
-        end
-        if STEALTH then
-            if DD.concealStatus == nil then
-                for id in pairs(DD.StatusIds()) do
-                    -- Concealment lasts 60s: a combat status that came and went (The Heat of Battle,
-                    -- seen on a save) isn't it.
-                    if not baseStatus[id] and id ~= SPRINT_STATUS and (DD.StatusLeft(id) or 0) > 45 then
-                        DD.concealStatus = id
-                        LogD("Concealment status: " .. id .. " (" .. (GameText("Status", id, "Name") or "?") .. ")")
-                        break
-                    end
-                end
-            end
-            if DD.concealStatus ~= nil then
-                local on = HasStatus(DD.concealStatus)
-                if on and concealOn == nil then concealOn = Secs(); conceals = conceals + 1; Event("concealment", "on") end
-                if on == false and concealOn ~= nil and not InCombat() then
-                    Event("concealment", string.format("wore off after %.1fs", Secs() - concealOn))
-                    concealOn = nil
-                    if not noConcealLeft and DDX.PomCount(POM.concealment) == 0 then noConcealLeft = true end
-                    local had = DDX.PomCount(POM.concealment)
-                    -- Pressed again each second: a press during an animation lock is ignored.
-                    local t = 0
-                    while not noConcealLeft and t < 3 and not HasStatus(DD.concealStatus) do
-                        if t % 1 == 0 then DDX.Use(PomCmd(POM.concealment)) end
-                        Wait(0.25); t = t + 0.25
-                    end
-                    if HasStatus(DD.concealStatus) then
-                        concealOn = Secs(); conceals = conceals + 1
-                        Event("concealment", "renewed")
-                        Wait(math.max(0, POM_ANIM_SECONDS - t))
-                    else
-                        STEALTH = false
-                        -- Keep searching; if something attacks, magicites.
-                        noConcealLeft = true
-                        Event("concealment", had > 0 and ("renewal didn't take (had " .. had .. "); searching on (magicite if attacked)")
-                            or "ran out, none left; searching on (magicite if attacked)")
-                    end
-                end
-            end
-        end
-        if RECORD_SPOTS and Secs() - lastScan >= 0.5 then ScanEnemies(); lastScan = Secs() end
-        -- In combat: keep searching whatever happens (any hoard found first is a free one). With
-        -- magicite left, use the next slot without stopping; it worked if combat ends within
-        -- MAGICITE_WAIT. Without, there's no normal way out but dying (HeyKupo prefers that to SND's
-        -- forced leave). (Seen stopping made it stand and wait; HeyKupo: keep moving, magicite or no.)
-        if InCombat() then
-            if not inCombatSeen then
-                inCombatSeen = true
-                mag.combatT = Secs()
-                combats = combats + 1
-                local _, near = EnemiesNear(Entity.Player.Position.X, Entity.Player.Position.Z, 0)
-                if RECORD_SPOTS or not C.QuietHoH then
-                    Event("combat", string.format("nearest %.0fy, concealed %s, searching on; status: %s", near or -1, tostring(STEALTH), (StatusNames():gsub(",", ";"))))
-                end
-                STEALTH = false
-                concealOn = nil
-            end
-            if mag.slot ~= nil and mag.worked == nil then
-                -- A magicite that fires puts a status on you within ~0.7s (Primal Rage, 1567, for
-                -- Inferno; seen); an empty slot puts nothing. The command can also be lost
-                -- (animation lock): send it again, up to 3 times, before calling the slot empty.
-                local new = DD.NewStatus(mag.before)
-                if new ~= nil then
-                    mag.worked = mag.slot
-                    magicites = magicites + 1
-                    Event("magicite", string.format("slot %d fired: %s after %.1fs", mag.slot, GameText("Status", new, "Name") or tostring(new), Secs() - mag.t0))
-                elseif Secs() - mag.t >= SX.MAG_CONFIRM then
-                    if mag.tries < 3 then
-                        mag.tries = mag.tries + 1; mag.t = Secs()
-                        DDX.Use("/callback DeepDungeonStatus true 12 " .. mag.slot)
-                    else
-                        Event("magicite", string.format("slot %d: nothing after 3 tries (%.1fs), empty", mag.slot, Secs() - mag.t0))
-                        mag.slot = nil
-                    end
-                end
-            elseif mag.worked ~= nil and Secs() - mag.t0 > 12 then
-                mag.slot, mag.worked = nil, nil   -- fired, but a fight is still on well after: next slot
-            end
-            -- Attacked on the way to a stop: keep going and use the magicite there (it stops you;
-            -- a few hits don't matter, so always run to the stop first). Only an HP
-            -- emergency uses it on the way.
-            local holdMag = false
-            if mag.stopX ~= nil then
-                local p = Entity.Player.Position
-                local dStop = math.sqrt((p.X - mag.stopX) ^ 2 + (p.Z - mag.stopZ) ^ 2)
-                holdMag = dStop > 2.5 and (DD.HpPct() or 100) >= SX.MAG_HOLD_HP
-            end
-            if not magiciteGone and mag.slot == nil and not IsDead() and not holdMag then
-                local slot = nil
-                for s = 0, 2 do
-                    if not floorMagicTried[s] and DDX.MagCount(s) > 0 then slot = s; break end
-                end
-                if slot == nil then
-                    magiciteGone = true
-                    Event("magicite", "none left, searching on until it ends or we die")
-                else
-                    floorMagicTried[slot] = true
-                    mag.slot = slot; mag.t = Secs(); mag.t0 = mag.t
-                    mag.tries = 1; mag.worked = nil; mag.before = DD.StatusIds()
-                    DDX.Use("/callback DeepDungeonStatus true 12 " .. slot)
-                    Event("magicite", "slot " .. slot .. " used, moving on")
-                    mag.dash = true   -- PCT: Smudge right away; done on the move in Go
-                end
-            end
-            -- No magicite to the rescue: Pomander of Steel, once per floor, if the save has one
-            --. Checked like a magicite: a new status = it took; sent twice at most.
-            if magiciteGone and not floorMagicTried.steel and not IsDead() and DDX.PomCount(POM.steel) > 0 then
-                floorMagicTried.steel = true
-                mag.steel = { before = DD.StatusIds(), t = Secs(), tries = 1 }
-                DDX.Use(PomCmd(POM.steel))
-            elseif mag.steel ~= nil then
-                local new = DD.NewStatus(mag.steel.before)
-                if new ~= nil then
-                    Event("steel", "on: " .. (GameText("Status", new, "Name") or tostring(new)))
-                    mag.steel = nil
-                elseif Secs() - mag.steel.t >= 2.5 then
-                    if mag.steel.tries < 2 then
-                        mag.steel.tries = 2; mag.steel.t = Secs()
-                        DDX.Use(PomCmd(POM.steel))
-                    else
-                        Event("steel", "nothing: none on the save")
-                        mag.steel = nil
-                    end
-                end
-            end
-            -- A picked-up potion when HP is low, to keep searching longer (recast 75s; checked it
-            -- was used, else tried again).
-            if mag.pot ~= nil and Secs() - mag.pot.t >= 2 and Secs() < mag.potNext then
-                if (DD.ItemCount(mag.pot.id) or 0) >= mag.pot.n then mag.potNext = Secs() end   -- not used: try again
-                mag.pot = nil
-            end
-            if Secs() >= (mag.potNext or 0) and not IsDead() then
-                local hp = DD.HpPct()
-                if hp ~= nil and hp < SX.POTION_AT then
-                    for _, id in ipairs(SX.POTIONS) do
-                        local n = DD.ItemCount(id)
-                        if n ~= nil and n > (SX.potBase[id] or n) then
-                            pcall(function() Inventory.GetInventoryItem(id):Use() end)
-                            mag.pot = { id = id, n = n, t = Secs() }
-                            mag.potNext = Secs() + 75
-                            Event("potion", string.format("%s at %.0f%% HP (%d picked up)", tostring(GameText("Item", id, "Name") or id), hp, n - SX.potBase[id]))
-                            break
-                        end
-                    end
-                end
-            end
-            if not mag.sprintAfterDash then QuickSprint(0, true) end   -- in combat: Sprint whenever it's ready (after a ready dash)
-            return nil
-        elseif inCombatSeen then
-            inCombatSeen = false
-            Event("combat", "over")
-            mag.dash = false
-            if mag.slot ~= nil then
-                if mag.worked == nil then   -- combat ended before the status showed: count it as worked
-                    magicites = magicites + 1
-                end
-                Event("magicite", string.format("slot %d: combat over %.1fs after it", mag.slot, Secs() - mag.t0))
-                mag.slot, mag.worked = nil, nil
-                -- After a magicite, enemies start appearing at random, so Concealment is more likely
-                -- to be caught going on than anywhere. Concealment always comes first;
-                -- a second one after the magicite only if one was already used and there's another.
-                heldConceal = nil
-                if conceals > 0 and not noConcealLeft and DDX.PomCount(POM.concealment) > 0 and not IsDead() then
-                    STEALTH = DD.TryConceal()
-                    if STEALTH then
-                        concealOn = Secs(); conceals = conceals + 1
-                        Event("concealment", "second one after the magicite")
-                    else
-                        Event("concealment", "after the magicite: didn't take")
-                    end
-                end
-                if SixthFound() then return "found" end
-            end
-        end
-        return nil
-    end
-
-    local function Go(target, first, trip)
-        local lt0 = NowMs()
-        local from = Entity.Player.Position
-        local straight = math.sqrt((target.X - from.X) ^ 2 + (target.Z - from.Z) ^ 2)
-        IPC.vnavmesh.PathfindAndMoveTo(target, false)
-        local t = 0
-        while IPC.vnavmesh.PathfindInProgress() and t < 10 do Wait(0.1); t = t + 0.1 end
-        if first then
-            Wait(0.4)
-            SpeedUp(target, nil)
-        elseif (InCombat() or (not STEALTH and heldConceal == nil)) and (trip or straight) >= SX.SPRINT_MIN then
-            -- No Concealment to break (none, it ran out, or we're in combat): dash freely, then
-            -- Sprint. If the dash is ready, Sprint waits for it (dash first, then
-            -- Sprint); the dash goes as soon as we face along the path and it won't hit a wall.
-            local d = CurrentDash()
-            if d ~= nil and ActionReady(d.id) == true and DistanceTo(target) >= d.range + DASH_MARGIN then
-                mag.sprintAfterDash, mag.sadT = true, Secs()
-            else
-                QuickSprint(trip or straight, InCombat())
-            end
-        else
-            QuickSprint(trip or straight, InCombat())
-        end
-        local stuck = StuckWatcher(target)
-        local tt = 0
-        while IPC.vnavmesh.IsRunning() do
-            Wait(0.25); tt = tt + 0.25
-            local r = Tick()
-            if r ~= nil then IPC.vnavmesh.Stop(); return r, straight, 0 end
-            -- Dash mid-leg too, as soon as it comes up (it only tried at the start of a
-            -- leg, so a dash on recast then stayed unused for the whole leg). Allowed when there's
-            -- no Concealment to break (none on, none about to go on) or in combat; right after a
-            -- magicite counts as combat. No enemy check here, as for the free dashes at leg start.
-            if Secs() - (mag.dashCheck or 0) >= (mag.sprintAfterDash and 0.2 or 0.5) and (InCombat() or (not STEALTH and heldConceal == nil)) then
-                mag.dashCheck = Secs()
-                local d = CurrentDash()
-                if d ~= nil and DistanceTo(target) >= d.range + DASH_MARGIN and ActionReady(d.id) == true
-                   and LandingOnMesh(d.range) ~= false then
-                    yield('/ac "' .. d.action .. '"')
-                    lastDash[d.action] = Now() or true
-                    Event("dash", d.action .. (mag.dash and " after magicite" or " mid-leg") .. string.format(" (%.0fy to go)", DistanceTo(target)))
-                    mag.dash = false
-                    Wait(0.9)
-                    Repath(target, "after " .. d.action)
-                    if mag.sprintAfterDash then
-                        mag.sprintAfterDash = false
-                        QuickSprint(true, InCombat())
-                    end
-                end
-            end
-            -- The dash didn't get a chance (facing a wall, etc.): don't hold Sprint any longer.
-            if mag.sprintAfterDash and Secs() - mag.sadT > 2 then
-                mag.sprintAfterDash = false
-                QuickSprint(true, InCombat())
-            end
-            local n, spent = stuck(0.25)
-            tt = tt + spent
-            if n >= 2 then IPC.vnavmesh.Stop(); Event("stuck", string.format("%.0f,%.0f", target.X, target.Z)); return "stuck", straight, 0 end
-            if tt > 60 then IPC.vnavmesh.Stop(); return "timeout", straight, 0 end
-            if Secs() > SX.MAX_SECONDS then IPC.vnavmesh.Stop(); return "timeout", straight, 0 end
-        end
-        local legSecs = (NowMs() - lt0) / 1000
-        if not first and straight > 5 then est.legT = est.legT + legSecs; est.legD = est.legD + straight end
-        return "arrived", straight, legSecs
-    end
-
-    local function WaitHere(secs)
-        local t = 0
-        while t < secs do
-            local r = Tick()
-            if r ~= nil then return r end
-            Wait(0.2); t = t + 0.2
-        end
-        return nil
-    end
-
-    local result, foundRank, stopsDone, coveredW, distance = "none", nil, 0, 0, 0
-    local curRoom, firstMove = myRoom, true
-    for i = 1, #order do
-        -- Past the planned stops only in a fight we can't leave (pushing on out of
-        -- combat wasn't better than stopping after the planned stops).
-        if i > k and not inCombatSeen then break end
-        local st = order[i].stop
-        mag.stopX, mag.stopZ = st.X, st.Z   -- where we're headed (magicite timing)
-        local target = V3(st.X, st.Y, st.Z)
-        local ok, pt = pcall(function() return IPC.vnavmesh.NearestPoint(V3(st.X, st.Y, st.Z), 1.5, 3) end)
-        if ok and pt ~= nil then
-            local far = 0
-            for _, s in ipairs(st.Spots) do
-                far = math.max(far, math.sqrt((s.X - pt.X) ^ 2 + (s.Z - pt.Z) ^ 2))
-            end
-            if far <= SX.COVER + 0.05 then target = pt end
-        end
-        local arriveAt = Secs()
-        local r, straight, legSecs = nil, 0, 0
-        -- Through the doorways first when the stop is in another room.
-        if st.room ~= curRoom then
-            local wps = Waypoints(curRoom, st.room) or {}
-            -- Which waypoints start a hallway: the first doorway point of each room-to-room hop
-            -- (a hop has 1-2 points: this room's doorway, the next room's).
-            local hallStart = {}
-            do
-                local path = DD.Path(flags, curRoom, st.room) or {}
-                local idx, cur = 1, curRoom
-                for _, nb in ipairs(path) do
-                    hallStart[idx] = true
-                    idx = idx + #DD.Door(geo, cur, nb)
-                    cur = nb
-                end
-            end
-            local here0 = Entity.Player.Position
-            local tripLen = LegLen(here0.X, here0.Z, curRoom, st)
-            for wi, w in ipairs(wps) do
-                local wy = Entity.Player.Position.Y
-                local okw, wp = pcall(function() return IPC.vnavmesh.NearestPoint(V3(w[1], wy, w[2]), 2, 3) end)
-                local wr, ws = Go((okw and wp) or V3(w[1], wy, w[2]), firstMove, tripLen)
-                firstMove = false
-                inHallway = false
-                straight = straight + (ws or 0)
-                if wr ~= "arrived" then r = wr; break end
-                mag.route = { i = i, wps = wps, wi = wi }
-                -- At a hallway's start: Concealment (first one, or an early renewal) goes on
-                -- during the next move, while walking the hallway.
-                if hallStart[wi] then hallwayDone = true; inHallway = true end
-            end
-            -- (was cleared here, so a one-hop trip, the usual case, never got to decide on a
-            -- renewal: the walk from the hallway point to the stop is where that happens.)
-        end
-        if r == nil then
-            local gr, gs, gl = Go(target, firstMove)
-            firstMove = false
-            r, straight, legSecs = gr, straight + (gs or 0), gl
-        end
-        inHallway = false
-        if r == "arrived" then curRoom = st.room end
-        distance = distance + straight
-        -- Step closer to any covered spot we're not within reach of.
-        local stopFar = 0
-        if r == "arrived" or r == "stuck" or r == "timeout" then
-            for _, s in ipairs(st.Spots) do
-                local me = Entity.Player.Position
-                local d = math.sqrt((s.X - me.X) ^ 2 + (s.Z - me.Z) ^ 2)
-                if d > SX.SHUFFLE and r == "arrived" then
-                    local r2 = Go(V3(s.X, s.Y, s.Z), false)
-                    if r2 ~= "arrived" then r = r2; break end
-                    me = Entity.Player.Position
-                    d = math.sqrt((s.X - me.X) ^ 2 + (s.Z - me.Z) ^ 2)
-                end
-                stopFar = math.max(stopFar, d)
-            end
-        end
-        local waitStart = Secs()
-        if r == "arrived" then r = WaitHere(SX.WAIT) or "empty" end
-        stopsDone = i
-        if r ~= "found" and r ~= "died" and r ~= "aggro" and r ~= "unprotected" then coveredW = coveredW + st.W end
-        AppendCsv(SX.STOPS_FILE, "floor,order,x,z,weight,spots,arrive_s,leg_s,straight_y,farthest_spot_y,waited_s,result",
-            string.format("%s,%d,%.2f,%.2f,%.4f,%d,%.1f,%.1f,%.1f,%.2f,%.1f,%s", fid, i, st.X, st.Z, st.W, #st.Spots,
-                arriveAt, legSecs or 0, straight or 0, stopFar, Secs() - waitStart, r))
-        if r == "found" then result = "taken"; foundRank = i; break end
-        if r == "died" then result = "died"; break end
-        if r == "aggro" then result = "aggro"; break end
-        if r == "unprotected" then result = "unprotected"; break end
-        if Secs() > SX.MAX_SECONDS then Event("timeout", "floor time limit"); break end
-    end
-
-    -- Confirm the discovery like normal runs: the chat line, or a few seconds after the coffer.
-    local foundAt = nil
-    if result == "taken" then
-        local t = 0
-        while not discovered and t < DISCOVER_CHAT_WAIT do Wait(0.25); t = t + 0.25 end
-        local c = FindObject(HOARD_COFFER_ID)
-        if c ~= nil then foundAt = { X = c.Position.X, Z = c.Position.Z } end
-        local known = false
-        if foundAt ~= nil then
-            for _, sp in ipairs(data.spots) do
-                if (sp.X - foundAt.X) ^ 2 + (sp.Z - foundAt.Z) ^ 2 < SPOT_SAME_DIST ^ 2 then known = true; break end
-            end
-            if not known then LogI(string.format("Sixth Sense: hoard at a spot NOT in the list (%.2f, %.2f)", foundAt.X, foundAt.Z)) end
-        end
-        Event("found", foundAt and string.format("%.2f %.2f%s", foundAt.X, foundAt.Z, known and "" or " NEW") or "")
-        -- The game confirms a find a moment after you're in range, usually once we've left for the
-        -- next stop (27 of 27). Credit the stop the hoard is actually at.
-        if foundRank ~= nil then
-            if foundAt ~= nil then
-                local best, bestD = foundRank, nil
-                for j = 1, foundRank do
-                    local sj = order[j].stop
-                    local d = (sj.X - foundAt.X) ^ 2 + (sj.Z - foundAt.Z) ^ 2
-                    if bestD == nil or d < bestD then best, bestD = j, d end
-                end
-                foundRank = best
-            elseif foundRank > 1 then
-                foundRank = foundRank - 1
-            end
-        end
-    end
-    if result ~= "died" and InCombat() then TryMagicite() end   -- rule 1: so the normal leave works
-
-    local secs = Secs()
-    if RECORD_SPOTS then ScanEnemies() end
-    for id, e in pairs(enemies) do
-        AppendCsv(SX.ENEMIES_FILE, "floor,id,base,first_s,first_x,first_z,first_dist,closest,closest_s,moved,last_s",
-            string.format("%s,%s,%s,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f", fid, id, tostring(e.base), e.t, e.x, e.z, e.d,
-                e.minD, e.minT, e.moved, e.last))
-    end
-    for _, line in ipairs(events) do AppendCsv(SX.EVENTS_FILE, "floor,t_s,event,detail", line) end
-    AppendCsv(SX.FLOORS_FILE,
-        "floor,territory,area,start_x,start_z,protection,safety,planned_stops,planned_share,model_per_h,stops_done,share_checked,search_s,straight_y,result,found_rank,found_x,found_z,combats,magicite,secs_per_y,overhead_s",
-        string.format("%s,%d,%s,%.1f,%.1f,%s,%s,%d,%.4f,%.2f,%d,%.4f,%.1f,%.0f,%s,%s,%s,%s,%d,%d,%.3f,%.1f",
-            fid, terr, area.name, floorStart.X, floorStart.Z, PROTECTION_CHOICE, tostring(USE_SAFETY), k, planW, rate,
-            stopsDone, coveredW, secs, distance, result, tostring(foundRank or ""),
-            foundAt and string.format("%.2f", foundAt.X) or "", foundAt and string.format("%.2f", foundAt.Z) or "",
-            combats, magicites, SecsPerYalm(), Overhead()))
-    LogI(string.format("Sixth Sense floor %d: %s after %d stops, %.0fs%s", floorNo,
-        result == "taken" and "HOARD" or result, stopsDone, secs,
-        combats > 0 and string.format(" (%d combat, %d magicite)", combats, magicites) or ""))
-    return result, secs
-end
-
 function N.StopHoH()
     pcall(function() IPC.vnavmesh.Stop() end)   -- don't leave a walk or flight running
     if PELOTON.paused then   -- switch Pandora's Auto-Peloton back on (see PelotonGuard)
         PELOTON.paused = false
         pcall(function() IPC.PandorasBox.SetFeatureEnabled("Auto-Peloton", true) end)
     end
-    DDX.concealHook, DDX.hoard, hoardTimer = nil, nil, nil
+    DDX.hoard, hoardTimer = nil, nil
     -- Release temporary Dalamud userdata while Lua is still on the game thread.
     collectgarbage("collect")
     collectgarbage("collect")
@@ -5575,19 +4473,16 @@ return function()
     sense, discovered = nil, false
     floorRooms, floorStart, hoardTimer = nil, nil, nil
     DDX.w, DDX.seen = { floor = nil, room = -1 }, {}
-    DDX.hoard, DDX.concealHook, DDX.fightLogged = nil, nil, false
-    HOH_DASH_CHECK, SX.potBase = false, nil
+    DDX.hoard, DDX.fightLogged = nil, false
     GoToKyusei()
-    local result
-    if SIXTH then result = AttemptSixth() else result = Attempt() end
+    local result = Attempt()
     local terr = Territory()
-    local tallyTerr = SIXTH and terr + SX.TALLY_OFFSET or terr
     local diedInRun = IsDead()
-    CountRun(tallyTerr, SIXTH and (result == "taken" and "taken" or "none") or result, diedInRun)
-    N.RecordHoHResult(result, diedInRun, SIXTH)
-    if not SIXTH then NormalCombatCheck() end
+    CountRun(terr, result, diedInRun)
+    N.RecordHoHResult(result, diedInRun)
+    NormalCombatCheck()
     if LeaveDuty() and not diedInRun then
-        CountDeath(tallyTerr)
+        CountDeath(terr)
         N.stats.hohDeaths = N.stats.hohDeaths + 1
     end
     N.StopHoH()
@@ -5704,7 +4599,7 @@ local function SessionActivities()
             return a.rank < b.rank
         end)
     end
-    for _, key in ipairs({"EnableBreaks", "EnableInventoryCleanup", "EnableHoardAchievements", "EnableTankAchievements", "SixthSense", "StopOnAchievement"}) do
+    for _, key in ipairs({"EnableBreaks", "EnableInventoryCleanup", "EnableHoardAchievements", "EnableTankAchievements", "StopOnAchievement"}) do
         C[key] = N.ReadSessionToggle(key, C[key] or false)
     end
     return ordered

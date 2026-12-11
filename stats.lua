@@ -10,12 +10,12 @@ function N.ResetStats()
         cleanupRuns=0,
         breaks=0, breakSeconds=0, reported=false }
 end
-function N.RecordHoHResult(result, died, sixthSense)
+function N.RecordHoHResult(result, died)
     local s=N.stats
     s.hohRuns=s.hohRuns+1
     if result=="taken" then
         s.hohFound=s.hohFound+1
-        if N.NoteHoardFound then N.NoteHoardFound(sixthSense) end
+        if N.NoteHoardFound then N.NoteHoardFound() end
     end
     if died then s.hohDeaths=s.hohDeaths+1 end
 end

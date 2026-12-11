@@ -13,11 +13,6 @@ local HOARD_TIERS = {
     { tier = "VII", id = 3816, name = "For the Hoard VII", target = 30000 },
 }
 
-local BURIED_TIERS = {
-    { tier = "I",  id = 1665, name = "The Trouble with Buried I",  target = 1 },
-    { tier = "II", id = 1666, name = "The Trouble with Buried II", target = 100 },
-}
-
 local TANK_JOBS = {
     PLD = {
         abbr = "PLD", name = "Paladin", classJobId = 19,
@@ -88,7 +83,6 @@ local A = N.achievements
 local bridge = nil
 
 for _, entry in ipairs(HOARD_TIERS) do if entry.id then A.idByName[entry.name] = entry.id end end
-for _, entry in ipairs(BURIED_TIERS) do if entry.id then A.idByName[entry.name] = entry.id end end
 
 local function SliceTiers(tiers, maxTier)
     local out = {}
@@ -772,46 +766,31 @@ end
 
 function N.EvaluateHoardAchievements(ctx)
     local tracking = C.EnableHoardAchievements
-    local stopForMode = C.EnableHoH and C.StopOnAchievement
-    local needHoard = tracking or not C.SixthSense
-    local needBuried = (tracking and C.RequireSixthSense) or (stopForMode and C.SixthSense)
+    local stopForFinal = C.EnableHoH and C.StopOnAchievement
     local wanted = {}
-    if needHoard then
-        for _, tier in ipairs(HOARD_TIERS) do wanted[tier.name] = true end
-    end
-    if needBuried then
-        for _, tier in ipairs(BURIED_TIERS) do wanted[tier.name] = true end
-    end
+    for _, tier in ipairs(HOARD_TIERS) do wanted[tier.name] = true end
     local ids = ResolveAchievementIds(wanted)
     local target = tracking and C.HoardTargetTier or "VII"
-    local forTheHoard = needHoard and EvaluateChain(ctx, HOARD_TIERS, target, ids, "hoard") or nil
-    local buried = needBuried and EvaluateChain(ctx, BURIED_TIERS, "II", ids, "hoard") or nil
-    local complete = tracking and forTheHoard.complete and (not C.RequireSixthSense or buried.complete)
-    local modeComplete = false
-    if stopForMode then
-        local tiers = C.SixthSense and BURIED_TIERS or HOARD_TIERS
-        local final = tiers[#tiers]
-        local chain = C.SixthSense and buried or forTheHoard
-        chain.stopTarget = final.target
+    local forTheHoard = EvaluateChain(ctx, HOARD_TIERS, target, ids, "hoard")
+    local complete = tracking and forTheHoard.complete
+    local finalComplete = false
+    if stopForFinal then
+        local final = HOARD_TIERS[#HOARD_TIERS]
+        forTheHoard.stopTarget = final.target
         RegisterWatchNames({final}, ids, "hoard")
-        if chain.current ~= nil then
-            modeComplete = chain.current >= final.target
-        elseif chain.complete then
-            -- A lower configured tier can already be earned while the mode's final tier is pending.
-            modeComplete = chain.target == final.target or bridge.isComplete(ctx, final.id)
+        if forTheHoard.current ~= nil then
+            finalComplete = forTheHoard.current >= final.target
+        elseif forTheHoard.complete then
+            -- A lower configured tier can already be earned while the final tier is pending.
+            finalComplete = forTheHoard.target == final.target or bridge.isComplete(ctx, final.id)
         end
     end
     local state = {
-        complete = complete or (not tracking and modeComplete),
+        complete = complete or (not tracking and finalComplete),
         forTheHoard = forTheHoard,
-        troubleWithBuried = buried,
-        needsSixthSense = buried and not buried.complete or false,
     }
     A.hoard = state
-    local parts = {}
-    if forTheHoard then parts[#parts + 1] = FormatChain(forTheHoard, "For the Hoard") end
-    if buried then parts[#parts + 1] = FormatChain(buried, "The Trouble with Buried") end
-    N.Log("Hoard achievements -> " .. table.concat(parts, " | "))
+    N.Log("Hoard achievements -> " .. FormatChain(forTheHoard, "For the Hoard"))
 
     if complete then
         C.EnableHoH = false
@@ -820,9 +799,9 @@ function N.EvaluateHoardAchievements(ctx)
             "Hoard Achievements Complete",
             "All configured Hoard achievements are completed. HoH farming has been disabled for this session."
         )
-    elseif modeComplete then
+    elseif finalComplete then
         C.EnableHoH = false
-        N.Log("Final achievement for this HoH mode is complete. HoH disabled for this session.")
+        N.Log("For the Hoard VII is complete. HoH disabled for this session.")
     end
     return state
 end
@@ -992,21 +971,14 @@ local function CountHoardFind(chain)
     end
 end
 
-function N.NoteHoardFound(usedSixthSense)
+function N.NoteHoardFound()
     local h = A.hoard
     if not h then
         if A.available and C.StopOnAchievement and C.EnableHoH then A.pendingRefresh.hoard = true end
         return
     end
     if h.complete then return end
-    if usedSixthSense == nil then
-        local ok, val = pcall(function()
-            return Config and Config.GetBool and Config.GetBool("SixthSense", false) or false
-        end)
-        usedSixthSense = ok and val or false
-    end
     CountHoardFind(h.forTheHoard)
-    if usedSixthSense then CountHoardFind(h.troubleWithBuried) end
 end
 
 function N.OnAchievementChat(msg)
@@ -1038,11 +1010,7 @@ end
 function N.AchievementReportLines()
     local lines = {}
     if C.EnableHoardAchievements and A.hoard then
-        local parts = { FormatChain(A.hoard.forTheHoard, "For the Hoard") }
-        if A.hoard.troubleWithBuried then
-            parts[#parts + 1] = FormatChain(A.hoard.troubleWithBuried, "The Trouble with Buried")
-        end
-        lines[#lines + 1] = "Hoard goal: " .. table.concat(parts, " | ")
+        lines[#lines + 1] = "Hoard goal: " .. FormatChain(A.hoard.forTheHoard, "For the Hoard")
     end
     if C.EnableTankAchievements and A.tank then
         if A.tank.complete then

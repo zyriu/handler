@@ -14,7 +14,6 @@ Handler.CFG = {
     EnableHoardAchievements = true,
     EnableTankAchievements = false,
     HoardTargetTier = "VII",
-    RequireSixthSense = true,
     TankTargetTier = "VI",
     IncludeLegacyTankMounts = true,
     TankJobPriority = { "PLD", "WAR", "DRK", "GNB" },
@@ -33,7 +32,6 @@ Handler.CFG = {
     RetainerTimeout = 180,
     RetainerRetry = 300,
     HoHRunBudget = 62,
-    HoHSixthSenseBudget = 700, -- includes a 600-second search, entry and exit
     HoHTravelBudget = 90,
     -- Minimum and maximum pause in seconds before each action. { 0, 0 } skips the pause.
     HoHActionDelays = {
@@ -47,7 +45,7 @@ Handler.CFG = {
     PollInterval = 1,
     QuietHoH = true
 }
-Handler.VERSION = "0.3.1"
+Handler.VERSION = "0.3.2"
 
 function Handler.ReadSessionToggle(key, fallback)
     local ok, value = pcall(function() return Config.GetBool(key, fallback) end)

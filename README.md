@@ -28,7 +28,7 @@ The first name in `PriorityOrder` has the highest priority. For example, `GATEs,
 
 When two event windows overlap, the higher-ranked activity gets the next departure. If fishing is open and a higher-ranked GATE is still in the future, Handler can board and finish the voyage. Each time the character becomes free, Handler checks the windows again. An always-ready HoH ranked first can occupy the whole session.
 
-Lower-ranked HoH attempts and retainer visits must fit before higher-ranked events, including travel and the safety buffer. Sixth Sense uses its own, longer time estimate. Pending breaks run between activities when they fit. Enable breaks and achievement tracking independently in the macro settings.
+Lower-ranked HoH attempts and retainer visits must fit before higher-ranked events, including travel and the safety buffer. Pending breaks run between activities when they fit. Enable breaks and achievement tracking independently in the macro settings.
 
 ## Required configuration
 
@@ -77,9 +77,9 @@ Under **Session**, `EnableInventoryCleanup` (off by default) triggers your local
 
 ## Achievement tracking
 
-Select achievement trackers in SND’s **Achievements** settings. Their target tiers and tank gearsets are configurable in `config.lua`. Handler reads *For the Hoard* and *The Trouble with Buried* from the current character’s achievements. Under **Heaven-on-High**, `StopOnAchievement` can stop HoH on the active mode’s final achievement even when the general hoard tracker is off.
+Select achievement trackers in SND’s **Achievements** settings. Their target tiers and tank gearsets are configurable in `config.lua`. Handler reads *For the Hoard* from the current character’s achievements. Under **Heaven-on-High**, `StopOnAchievement` can stop HoH on *For the Hoard VII* even when the general hoard tracker is off.
 
-- **`EnableHoardAchievements`**: checks *For the Hoard* (up to `HoardTargetTier`, default `VII` / 30,000) and optionally *The Trouble with Buried* (`I`–`II`, controlled by `RequireSixthSense`). If all configured Hoard achievements are complete, Handler notifies you and disables HoH for the session.
+- **`EnableHoardAchievements`**: checks *For the Hoard* (up to `HoardTargetTier`, default `VII` / 30,000). If complete, Handler notifies you and disables HoH for the session.
 - **`EnableTankAchievements`**: checks *But Somebody's Gotta Do It* (`PLD`/`WAR`/`DRK`, controlled by `IncludeLegacyTankMounts`; Gunbreaker has no legacy achievement) and *Tank You, \<Job\>* (`PLD`/`WAR`/`DRK`/`GNB` up to `TankTargetTier`, default `VI` / 900). Picks the next incomplete tank job in `TankJobPriority` order, exposes `Handler.GetTankGoal()` and `Handler.SwitchToTankJob(job)` (using `TankGearsets`) for AutoDuty integration, and prompts you once all configured tank achievements are complete.
 
 On startup, Handler queries achievement progress via SND 15.16+'s native `Player.Achievements` API (completely headless, no `/achievements` window needed), falling back to `FFXIVClientStructs` (opening `/achievements` once if not yet loaded) on older SND builds. If the fallback cannot bind on a given client patch, Handler logs a diagnostic dump to `/xllog` and `Handler-ach-diag.txt` without aborting other activities.

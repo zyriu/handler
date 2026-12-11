@@ -86,26 +86,20 @@ for i,key in ipairs({"EntryMenu","SaveSlot","Commence","Intuition"}) do
     H.CFG.HoHActionDelays[key] = {0,0}
 end
 
--- Start a separate Sixth Sense session. An empty floor does not reuse a previous find.
-H.CFG.SixthSense = true
-H.InitializeHoH()
-H.RunHoH()
-assert(entries == 4 and leaves == 4 and intuitions == 3 and #delays == 12)
-assert(H.stats.hohRuns == 4 and H.stats.hohFound == 1)
 -- An achievement stop outside the duty prevents another entry.
 H.CFG.EnableHoH = false
 H.RunHoH()
-assert(H.stats.hohRuns == 4 and entries == 4)
+assert(H.stats.hohRuns == 3 and entries == 3)
 
 -- One confirmed find advances the current character's in-memory tracker exactly once.
-H.CFG.EnableHoH, H.CFG.SixthSense, getHoard = true, false, true
+H.CFG.EnableHoH, getHoard = true, true
 H.achievements.hoard = { forTheHoard = { current = 0, nextTarget = 1 } }
 H.InitializeHoH()
 H.RunHoH()
-assert(H.CFG.EnableHoH and entries == 5 and H.GetHoardGoal().forTheHoard.current == 1)
+assert(H.CFG.EnableHoH and entries == 4 and H.GetHoardGoal().forTheHoard.current == 1)
 
 -- Stop after finding a hoard but before completing the exit. The final report runs once.
-H.CFG.EnableHoH, H.CFG.SixthSense = true, false
+H.CFG.EnableHoH = true
 getHoard = true
 H.InitializeHoH()
 H.state.started, H.state.muted, muted = true, true, true
@@ -118,10 +112,10 @@ InstancedContent.LeaveCurrentContent = function() coroutine.yield("leaving") end
 local co = coroutine.create(H.RunHoH)
 local ok, stage = coroutine.resume(co)
 assert(ok and stage == "leaving", tostring(stage))
-assert(H.GetHoardGoal().forTheHoard.current == 2 and H.stats.hohFound == 3 and H.stats.hohRuns == 6)
+assert(H.GetHoardGoal().forTheHoard.current == 2 and H.stats.hohFound == 3 and H.stats.hohRuns == 5)
 local before = stops
 OnStop()
 OnStop()
 assert(stops == before + 1 and reports == 1 and not muted and not H.state.started)
 assert(coroutine.close(co))
-print("HoH session reuse, tally I/O, per-floor outcomes, Sixth Sense, goal retirement and mid-exit stop passed.")
+print("HoH session reuse, tally I/O, per-floor outcomes, goal retirement and mid-exit stop passed.")

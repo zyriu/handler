@@ -94,7 +94,7 @@ local function SessionActivities()
             return a.rank < b.rank
         end)
     end
-    for _, key in ipairs({"EnableBreaks", "EnableInventoryCleanup", "EnableHoardAchievements", "EnableTankAchievements", "SixthSense", "StopOnAchievement"}) do
+    for _, key in ipairs({"EnableBreaks", "EnableInventoryCleanup", "EnableHoardAchievements", "EnableTankAchievements", "StopOnAchievement"}) do
         C[key] = N.ReadSessionToggle(key, C[key] or false)
     end
     return ordered
