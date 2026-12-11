@@ -11,6 +11,7 @@ end
 
 function N.Stop()
     if not S.started then pcall(N.RestoreSound); return end
+    S.stopping = true
     if S.ownsGate then pcall(function() if N.GateRunning() then N.GateStop:Invoke(nil,nil) end end) end
     if C.EnableFishing then
         pcall(function() if not N.FishingRunning() then IPC.AutoHook.SetPluginState(false) end end)
@@ -91,7 +92,7 @@ local function SessionActivities()
             return a.rank < b.rank
         end)
     end
-    for _, key in ipairs({"EnableBreaks", "EnableHoardAchievements", "EnableTankAchievements", "SixthSense", "StopOnAchievement"}) do
+    for _, key in ipairs({"EnableBreaks", "EnableInventoryCleanup", "InventoryCleanupDryRun", "EnableHoardAchievements", "EnableTankAchievements", "SixthSense", "StopOnAchievement"}) do
         C[key] = N.ReadSessionToggle(key, C[key] or false)
     end
     return ordered
@@ -133,6 +134,7 @@ function N.ChooseActivity(ordered, now)
                     readyAt = math.min(readyAt, plan.ReadyAt)
                 elseif now + plan.Duration + C.SafetyBuffer <= reserveAt then
                     if BreakFits(now, readyAt) then return rest end
+                    if reserveAt < math.huge then plan.Deadline = reserveAt end
                     return activity, plan
                 end
             end
@@ -167,10 +169,12 @@ function N.Start()
     end
     if C.EnableFishing or C.EnableRetainers then N.VerifyInn() end
     N.ResetStats()
+    if N.ResetInventoryCleanup then N.ResetInventoryCleanup() end
     N.SampleQuickExplorations()
     local nextRetainerSample = os.time() + 30
     N.InitializeAchievements()
     if C.EnableFishing then IPC.AutoHook.SetPluginState(false) end
+    S.stopping = false
     S.started = true
     N.MuteGame()
     N.Log("Handler v" .. N.VERSION .. " priority: " .. table.concat(names, " > "))

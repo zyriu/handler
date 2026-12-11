@@ -1,0 +1,24 @@
+#!/usr/bin/env sh
+set -eu
+
+bundle_files=$(python3 build.py --list-inputs)
+
+# Only enforce bundle freshness when Handler.lua or one of its inputs is staged.
+staged=$(git diff --cached --name-only -- $bundle_files)
+if [ -z "$staged" ]; then
+    exit 0
+fi
+
+# Reject commits if Handler.lua or any bundle input has unstaged or untracked
+# changes, so the committed Handler.lua always matches the exact committed sources.
+unstaged=$(git diff --name-only -- $bundle_files)
+untracked=$(git ls-files --others --exclude-standard -- $bundle_files)
+if [ -n "$unstaged" ] || [ -n "$untracked" ]; then
+    echo "pre-commit: bundle inputs or Handler.lua have unstaged/untracked changes:" >&2
+    if [ -n "$unstaged" ]; then printf '  %s\n' $unstaged >&2; fi
+    if [ -n "$untracked" ]; then printf '  %s (untracked)\n' $untracked >&2; fi
+    echo "Run 'python3 build.py' and stage all changed files before committing." >&2
+    exit 1
+fi
+
+python3 build.py --check

@@ -53,11 +53,12 @@ function N.PlanRetainers(now)
     return { Duration = travel + C.RetainerBudget }
 end
 
-function N.RunRetainers()
+function N.RunRetainers(plan)
     S.activity="Retainers"
     N.SampleQuickExplorations()
     if not N.AtInn() then N.ReturnToInn() end
-    if not N.RetainersReady() and not N.BellSessionActive() then
+    local sawReady = N.RetainersReady() == true
+    if not sawReady and not N.BellSessionActive() then
         S.activity="Idle"
         return
     end
@@ -79,6 +80,7 @@ function N.RunRetainers()
     local deadline=os.time()+C.RetainerTimeout
     while os.time()<deadline do
         local busy,ready=N.ARBusy(),N.RetainersReady()
+        if ready then sawReady=true end
         if busy then
             if not busySeen then busySeen=true; N.Log("AutoRetainer processing") end
             stable=0
@@ -108,11 +110,14 @@ function N.RunRetainers()
     end
     N.WaitUntil(function() return N.Free() and not N.BellOccupied() and not N.ARBusy() end,30,"Retainer session exit")
     S.ownsAR=false
-    local cleared=not N.RetainersReady()
+    local cleared=N.RetainersReady() == false
     N.SampleQuickExplorations()
     if cleared then
         N.Log("All retainers collected")
         S.retainerRetryAt=os.time()+15
+        if sawReady and C.EnableInventoryCleanup and N.RunInventoryCleanup then
+            N.RunInventoryCleanup(plan and plan.Deadline)
+        end
     else
         N.Log("Retainers still ready; retry in 5 min")
         S.retainerRetryAt=os.time()+C.RetainerRetry

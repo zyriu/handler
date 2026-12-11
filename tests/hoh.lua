@@ -3,17 +3,12 @@ local temp = assert(arg[1], "Expected a temporary directory for simulated SND da
 local file = assert(io.open("Handler.lua"))
 local launcher = file:read("*a")
 file:close()
-local count = 0
-for url in launcher:gmatch("%- source: ([^\r\n]+)") do
-    local module = assert(url:match("^https://github%.com/zyriu/handler/blob/main/([%w_]+%.lua)$"), url)
-    dofile(module)
-    count = count + 1
-end
-assert(count > 0 and type(Handler.RunHoH) == "function")
-local realStart = Handler.Start
-Handler.Start = function() end
-assert(load(launcher))()
-Handler.Start = realStart
+local metadata = assert(launcher:match("%[%[SND Metadata%]%](.-)%[%[End Metadata%]%]"), "Missing SND metadata")
+assert(metadata:match("\ndependencies:[ \t]*%[%][ \t]*\r?\n"), "Expected self-contained Handler.lua with no remote dependencies")
+HANDLER_NO_AUTOSTART = true
+assert(load(launcher, "@Handler.lua"))()
+HANDLER_NO_AUTOSTART = nil
+assert(type(Handler.RunHoH) == "function" and type(Handler.RunInventoryCleanup) == "function")
 local H = Handler
 local log = {}
 H.Log = function(s) log[#log+1] = s end
@@ -70,7 +65,7 @@ H.ResetStats()
 local setups, tallyReads = 0, 0
 debug.sethook(function()
     local info = debug.getinfo(2, "nS")
-    if info.short_src ~= "hoh.lua" then return end
+    if info.short_src ~= "Handler.lua" and info.short_src ~= "hoh.lua" then return end
     if info.name == "CreateHoHSession" then setups = setups + 1 end
     if info.name == "LoadTally" then tallyReads = tallyReads + 1 end
 end, "c")

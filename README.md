@@ -1,16 +1,26 @@
 # Handler
 
-Handler is a Something Need Doing (SND) macro for Final Fantasy XIV. Choose a session’s activities in SND’s macro settings. Handler can run two Gold Saucer GATEs (Air Force One and Any Way the Wind Blows), board ocean fishing voyages, collect retainer ventures, and farm Heaven-on-High (HoH) hoards.
+Handler is a Something Need Doing (SND) macro for Final Fantasy XIV. Choose a session’s activities in SND’s macro settings. Handler can run two Gold Saucer GATEs (Air Force One and Any Way the Wind Blows), board ocean fishing voyages, collect retainer ventures (with optional post-retainer inventory cleanup), and farm Heaven-on-High (HoH) hoards.
 
 ## Install
 
-1. In SND, import the [Handler launcher](https://github.com/zyriu/handler/blob/main/Handler.lua). SND loads the modules listed in its metadata before running the launcher. If you are upgrading, stop the old macro before starting Handler.
+1. In SND, import [Handler.lua](https://github.com/zyriu/handler/blob/main/Handler.lua) (or paste its contents into a normal SND macro). `Handler.lua` is a self-contained single-file bundle with `dependencies: []`, so SND does not need to fetch multiple remote module files or hit GitHub’s API rate limit on restarts. If you are upgrading from an older multi-dependency version, stop the old macro and re-import `Handler.lua`.
 2. Under **Activities**, check the activities you want, then edit the single `PriorityOrder` field. Configure the plugins those activities use. Start idle inside your preferred inn when fishing or collecting retainers. A GATEs-only or HoH-only session can start elsewhere while idle.
 3. If the macro is named `Handler`, use `/snd run Handler` to start and `/snd stop Handler` to stop and print the session report.
 
-If you use a fork, point the dependency URLs in `Handler.lua` to your fork and branch, then import that launcher into SND.
+### Building from source
 
-If you subsequently edit a module on GitHub, make sure SND reloads the updated dependency (refresh/reload its GitHub macro/dependency cache as appropriate for your installed SND version). Changes on GitHub are not applied to a currently running session. For a stable release, pin your module URLs to the same Git tag or commit instead of `main`.
+The individual `.lua` files in this repository are the editable source modules. After editing any module or `launcher.lua`, rebuild the single-file `Handler.lua` bundle before committing or importing into SND:
+
+```sh
+python3 build.py
+```
+
+Use `python3 build.py --check` to verify that `Handler.lua` matches the source modules. To enable the repository pre-commit hook on a fresh clone:
+
+```sh
+git config core.hooksPath .githooks
+```
 
 ## Session priorities
 
@@ -33,12 +43,15 @@ Lower-ranked HoH attempts and retainer visits must fit before higher-ranked even
 
 | File | Purpose |
 | --- | --- |
-| `Handler.lua` | SND metadata, callbacks, launcher |
-| `config.lua` | Fallback settings, travel times, and activity duration estimates |
+| `Handler.lua` | Generated self-contained SND macro bundle (`dependencies: []`) |
+| `launcher.lua` | SND metadata template, callbacks, and entrypoint |
+| `build.py` | Bundles `launcher.lua` and all modules into `Handler.lua` |
+| `config.lua` | Fallback settings, travel times, cleanup thresholds, and duration estimates |
 | `core.lua` | Shared helpers, plugin interfaces, navigation, sound |
 | `stats.lua` | Activity counters, Quick Exploration count, session report |
 | `achievements.lua` | Modular achievement progress reader, Hoard/Tank goal tracking, job selector |
 | `breaks.lua` | Break intervals, durations, and resumption after interruptions |
+| `cleanup.lua` | Post-retainer inventory desynthesis for bags 1–4 |
 | `retainers.lua` | Bell and AutoRetainer handoff |
 | `fishing.lua` | Ocean-fishing scheduling and AutoHook handoff |
 | `gates.lua` | Saucy prediction, scheduling, runner and observed phase tracking |
@@ -53,6 +66,16 @@ The report includes elapsed time, GATE entries and finishes, fishing trips board
 
 **Quick Explorations completed** counts each retainer separately. With Retainers selected, Handler checks AutoRetainer at startup, at bell visits, periodically between activities, and on stop. A Quick Exploration counts when its timer has expired and the retainer is observed idle or on a new assignment. A venture already waiting at startup counts when collected during the run. If retainer data is unavailable, the report labels the count as partial or unavailable. A crash or forced termination may prevent the report from being written.
 
+## Inventory cleanup
+
+Under **Inventory Cleanup**, `EnableInventoryCleanup` runs an optional desynthesis pass on bags 1–4 (`Inventory1`–`Inventory4`, never Armory Chest) after a bell visit where AutoRetainer reported ready ventures and then cleared them.
+
+- Starts with `InventoryCleanupDryRun` enabled by default so you can inspect `WOULD DESYNTH` / `KEEP` entries in `/xllog` before turning on live desynthesis.
+- Preserves Armoire-eligible items unless Allagan Tools reports a stored copy and AutoRetainer confirms it from the current character’s loaded cabinet. If live cabinet data is unavailable, Handler keeps the item.
+- Desynthesizes level 100 equipment or equipment that still grants desynthesis XP below `DesynthCap` (default `780`).
+- Pauses cleanly between items if a higher-priority GATE or ocean fishing departure is approaching, or if fewer than 3 free inventory slots remain.
+- Configure `DesynthCap`, `InventoryCleanupMaxActions`, and `InventoryCleanupProtectedItems` in `config.lua`, then rebuild `Handler.lua` with `python3 build.py`. A zero action limit skips live desynthesis and still allows dry-run previews.
+
 ## Achievement tracking
 
 Select achievement trackers in SND’s **Achievements** settings. Their target tiers and tank gearsets are configurable in `config.lua`. Handler reads *For the Hoard* and *The Trouble with Buried* from the current character’s achievements. Under **Heaven-on-High**, `StopOnAchievement` can stop HoH on the active mode’s final achievement even when the general hoard tracker is off.
@@ -64,9 +87,9 @@ On startup, Handler queries achievement progress via SND 15.16+'s native `Player
 
 ## HoH integration
 
-Handler includes an editable copy of HeyKupo’s v1.4.5 hoard routine in `hoh.lua`. SND loads it from the same repository as the other Handler modules. When upgrading from the version with a separate HeyKupo dependency, re-import the updated `Handler.lua` launcher so SND picks up its new dependency list.
+Handler includes an editable copy of HeyKupo’s v1.4.5 hoard routine in `hoh.lua`, bundled into `Handler.lua` by `build.py`.
 
-HoH initializes on first use and reuses its setup across entries. Each entry records its result before leaving the floor. Handler checks priorities and breaks after every exit and can immediately choose HoH again. Routine totals appear in the final Handler report. The persistent tally is saved per result, and `RecordSpots` enables detailed floor data collection. Edit `HoHActionDelays` in `config.lua` to tune the pauses before selecting the entry option, choosing a save, confirming entry, and using Intuition. Set `QuietHoH` to `false` for routine progress messages. Edit `Interval()` and `Duration()` in `breaks.lua` to change how often Handler rests between activities and for how long.
+HoH initializes on first use and reuses its setup across entries. Each entry records its result before leaving the floor. Handler checks priorities and breaks after every exit and can immediately choose HoH again. Routine totals appear in the final Handler report. The persistent tally is saved per result, and `RecordSpots` enables detailed floor data collection. Edit `HoHActionDelays` in `config.lua` to tune the pauses before selecting the entry option, choosing a save, confirming entry, and using Intuition. Set `QuietHoH` to `false` for routine progress messages. Edit `Interval()` and `Duration()` in `breaks.lua` to change how often Handler rests between activities and for how long. After editing any module, run `python3 build.py` to update `Handler.lua`.
 
 ## Limitations
 

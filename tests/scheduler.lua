@@ -21,7 +21,7 @@ local function session(settings, plugins, now, afterRun)
     end }
     env.IPC = { AutoHook = { SetPluginState = function() end }, Lifestream = { IsBusy = function() return false end } }
     local function loadModule(file) assert(loadfile(file, "t", env))() end
-    for _, file in ipairs({"config", "core", "stats", "achievements", "breaks", "retainers", "fishing", "gates", "hoh"}) do
+    for _, file in ipairs({"config", "core", "stats", "achievements", "breaks", "cleanup", "retainers", "fishing", "gates", "hoh"}) do
         loadModule(file .. ".lua")
     end
     local h = env.Handler
@@ -148,8 +148,13 @@ h.NextGate = function() return { ReadyAt = 1000, ReserveAt = 970 } end
 h.LogGatePlan = function() end
 local ordered = { {key = "Gates", plan = h.NextGate}, {key = "HoH", plan = h.PlanHoH} }
 h.CFG.SixthSense = false
-assert(h.ChooseActivity(ordered, 800) == ordered[2])
+local chosen, chosenPlan = h.ChooseActivity(ordered, 800)
+assert(chosen == ordered[2] and chosenPlan.Deadline == 970)
 assert(h.ChooseActivity(ordered, 840) == nil)
+-- A filler ranked above all timed events has no higher-priority deadline.
+local fillerFirst = { {key = "HoH", plan = h.PlanHoH}, {key = "Gates", plan = h.NextGate} }
+local firstChoice, firstPlan = h.ChooseActivity(fillerFirst, 800)
+assert(firstChoice == fillerFirst[1] and firstPlan.Deadline == nil)
 h.CFG.SixthSense = true
 assert(h.ChooseActivity(ordered, 800) == nil)
 assert(h.ChooseActivity(ordered, 1000) == ordered[1])

@@ -1,7 +1,7 @@
 -- Shared state, plugin interfaces, sound and travel.
 local N = assert(Handler, "Load config.lua first")
 local C = N.CFG
-N.state = { activity = "Idle", started = false, lastFishing = -1,
+N.state = { activity = "Idle", started = false, stopping = false, lastFishing = -1,
     lastGate = -1, retainerRetryAt = 0, previousGatePlan = nil,
     ownsGate = false, ownsAR = false, ownsBellPath = false, muted = false }
 local S = N.state
