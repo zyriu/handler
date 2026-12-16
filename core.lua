@@ -176,7 +176,48 @@ end
 function N.BellOpen() return Addons.GetAddon("RetainerList").Ready end
 function N.BellOccupied() return Svc.Condition[N.ConditionFlag.OccupiedSummoningBell] end
 function N.BellSessionActive() return N.BellOpen() or N.BellOccupied() or N.ARBusy() end
-function N.AtInn() return N.Territory() == S.innTerritory end
+local INN_TERRITORY_USE = 2
+-- Fallback inn room TerritoryType IDs when Excel is unavailable.
+local KNOWN_INN_TERRITORIES = {
+    [177] = true,  -- Mizzenmast Inn (Limsa Lominsa)
+    [178] = true,  -- The Hourglass (Ul'dah)
+    [179] = true,  -- The Roost (New Gridania)
+    [429] = true,  -- Cloud Nine (Ishgard)
+    [629] = true,  -- Bokairo Inn (Kugane)
+    [843] = true,  -- The Pendants Personal Suite (Crystarium)
+    [990] = true,  -- The Andron (Old Sharlayan)
+    [1205] = true, -- The For'ard Cabins (Tuliyollal)
+}
+local INN_FALLBACK_STABLE_TICKS = 5
+local innTerritoryCache = {}
+function N.IsInnTerritory(territory)
+    territory = territory or N.Territory()
+    if not territory or territory == 0 then return false end
+    local cached = innTerritoryCache[territory]
+    if cached ~= nil then return cached end
+    local ok, intended = pcall(function()
+        local row = Excel.GetRow("TerritoryType", territory)
+        local use = row:GetProperty("TerritoryIntendedUse")
+        return tonumber(tostring(use)) or tonumber(tostring(use):match("%((%d+)%)"))
+    end)
+    if ok and intended ~= nil then
+        local isInn = intended == INN_TERRITORY_USE
+        innTerritoryCache[territory] = isInn
+        return isInn
+    end
+    if KNOWN_INN_TERRITORIES[territory] then return true end
+    return nil
+end
+function N.AtInn()
+    local t = N.Territory()
+    if not t or t == 0 then return false end
+    local isInn = N.IsInnTerritory(t)
+    if isInn ~= nil then
+        if isInn then S.innTerritory = t end
+        return isInn
+    end
+    return S.innTerritory ~= nil and t == S.innTerritory
+end
 function N.AtGoldSaucer()
     local t = N.Territory()
     return t == N.GOLD_SAUCER or t == N.CHOCOBO_SQUARE
@@ -185,10 +226,31 @@ function N.ReturnToInn()
     if N.AtInn() then N.WaitUntil(N.Free,60,"Inn availability"); return end
     N.WaitUntil(N.Free,60,"Ready to travel")
     N.Log("Returning to inn")
+    local startTerritory = N.Territory()
+    local fallbackTerritory, stableTicks = nil, 0
     IPC.Lifestream.EnqueueInnShortcut(nil)
     N.Sleep(2)
     N.WaitUntil(function()
-        return N.AtInn() and N.Free() and not IPC.Lifestream.IsBusy()
+        if IPC.Lifestream.IsBusy() or not N.Free() then
+            fallbackTerritory, stableTicks = nil, 0
+            return false
+        end
+        if N.AtInn() then return true end
+        local t = N.Territory()
+        if S.innTerritory == nil and N.IsInnTerritory(t) == nil and t and t ~= 0 and t ~= startTerritory then
+            if t == fallbackTerritory then
+                stableTicks = stableTicks + 1
+            else
+                fallbackTerritory, stableTicks = t, 1
+            end
+            if stableTicks >= INN_FALLBACK_STABLE_TICKS then
+                S.innTerritory = t
+                return true
+            end
+        else
+            fallbackTerritory, stableTicks = nil, 0
+        end
+        return false
     end,300,"Return to inn")
     N.Sleep(1)
 end
@@ -223,13 +285,4 @@ function N.GoToGoldSaucer()
     assert(arrived, "[Handler] Timeout: Gold Saucer teleport")
     N.Sleep(2)
     N.Log("Arrived in Gold Saucer")
-end
-function N.VerifyInn()
-    S.innTerritory = N.Territory()
-    local ok, intended = pcall(function()
-        local row = Excel.GetRow("TerritoryType",S.innTerritory)
-        local use = row:GetProperty("TerritoryIntendedUse")
-        return tonumber(tostring(use)) or tonumber(tostring(use):match("%((%d+)%)"))
-    end)
-    if ok and intended ~= nil then assert(intended==2,"Start Handler inside an inn") end
 end

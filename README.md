@@ -5,7 +5,7 @@ Handler is a Something Need Doing (SND) macro for Final Fantasy XIV. Choose a se
 ## Install
 
 1. In SND, import [Handler.lua](https://github.com/zyriu/handler/blob/main/Handler.lua) (or paste its contents into a normal SND macro). `Handler.lua` is a self-contained single-file bundle with `dependencies: []`, so SND does not need to fetch multiple remote module files or hit GitHub’s API rate limit on restarts. If you are upgrading from an older multi-dependency version, stop the old macro and re-import `Handler.lua`.
-2. Under **Activities**, check the activities you want, then edit the single `PriorityOrder` field. Configure the plugins those activities use. Start idle inside your preferred inn when fishing or collecting retainers. A GATEs-only or HoH-only session can start elsewhere while idle.
+2. Under **Activities**, set each activity’s priority (`1` is highest, `0` disables the activity). Configure the plugins those activities use, then start Handler anywhere while idle.
 3. If the macro is named `Handler`, use `/snd run Handler` to start and `/snd stop Handler` to stop and print the session report.
 
 ### Building from source
@@ -24,7 +24,7 @@ git config core.hooksPath .githooks
 
 ## Session priorities
 
-The first name in `PriorityOrder` has the highest priority. For example, `GATEs, Fishing, HoH` gives GATEs first choice. Unchecked activities are skipped. Checked activities omitted from the field follow in the default order of GATEs, Fishing, Retainers, HoH. If upgrading from numeric priorities, enter your preferred order once. Handler reads settings at startup and prints the activity order. A missing plugin skips the affected activities for that session.
+Each activity has a priority number from `1` (highest) to `9`, with `0` disabling it (`GatesPriority`, `FishingPriority`, `RetainersPriority`, `HoHPriority`). For example, setting `GatesPriority` to `0`, `RetainersPriority` to `0`, `FishingPriority` to `1`, and `HoHPriority` to `2` disables GATEs and retainers, gives Ocean Fishing highest priority, and runs HoH second. Ties follow the default order of GATEs, Fishing, Retainers, HoH. Handler reads settings at startup and prints the activity order. A missing plugin skips the affected activities for that session.
 
 When two event windows overlap, the higher-ranked activity gets the next departure. If fishing is open and a higher-ranked GATE is still in the future, Handler can board and finish the voyage. Each time the character becomes free, Handler checks the windows again. An always-ready HoH ranked first can occupy the whole session.
 
@@ -35,7 +35,7 @@ Lower-ranked HoH attempts and retainer visits must fit before higher-ranked even
 - Ocean fishing requires AutoHook, Lifestream, and vnavmesh. Configure AutoHook's full-auto ocean fishing to return to your preferred inn and disable conflicting external scheduling. Handler automatically enables AutoHook and its ocean Full Auto (`OceanTrip.FullAuto` and `AutoOceanFish`) for the trip, and disables AutoHook and `OceanTrip.FullAuto` afterward.
 - If AutoRetainer is loaded, disable multi-mode for every Handler session. For retainer visits, select the retainers to process, configure AutoRetainer to close the list and disable itself afterward, and turn off waiting for retainers due within five minutes.
 - Saucy: MappingTheRealm installed, Air Force One enabled, Any Way the Wind Blows with automatic movement enabled, Slice Is Right disabled, **Wait Between GATEs** selected, and its retainer bell trips disabled. Handler also requests Idle mode before starting Saucy.
-- Set Lifestream’s inn shortcut to the same inn where you start Handler. Handler uses it to return for retainer visits and ocean fishing.
+- Configure Lifestream’s inn shortcut for your preferred inn. Handler can start anywhere while idle and uses Lifestream’s inn shortcut to travel to an inn for retainer visits and ocean fishing.
 - For HoH, prepare a floor 11 save and matching gearset, enable vnavmesh, and select the save in the launcher's `SaveSlot` setting. Each call to the HoH routine runs one attempt.
 - Begin with supervised tests of each activity. Select one activity in SND to test it on its own. Plugin versions and reflection interfaces can change.
 

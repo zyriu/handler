@@ -1,36 +1,39 @@
 --[=====[
 [[SND Metadata]]
 author: Handler
-version: 0.3.3
+version: 0.3.4
 description: Modular ocean fishing, GATEs, retainers, inventory cleanup and HoH scheduler
 plugin_dependencies: []
 dependencies: []
 configs:
-  EnableGates:
+  GatesPriority:
     section: Activities
-    description: Run GATEs this session.
-    type: bool
-    default: true
-  EnableFishing:
+    description: Priority for GATEs (1 is highest, 0 disables).
+    type: int
+    default: 1
+    min: 0
+    max: 9
+  FishingPriority:
     section: Activities
-    description: Run ocean fishing this session.
-    type: bool
-    default: true
-  EnableRetainers:
+    description: Priority for ocean fishing (1 is highest, 0 disables).
+    type: int
+    default: 2
+    min: 0
+    max: 9
+  RetainersPriority:
     section: Activities
-    description: Run retainer ventures this session.
-    type: bool
-    default: true
-  EnableHoH:
+    description: Priority for retainer ventures (1 is highest, 0 disables).
+    type: int
+    default: 3
+    min: 0
+    max: 9
+  HoHPriority:
     section: Activities
-    description: Run Heaven-on-High this session.
-    type: bool
-    default: true
-  PriorityOrder:
-    section: Activities
-    description: Highest first. Checked activities omitted here run last.
-    type: string
-    default: "GATEs, Fishing, Retainers, HoH"
+    description: Priority for Heaven-on-High (1 is highest, 0 disables).
+    type: int
+    default: 4
+    min: 0
+    max: 9
   EnableBreaks:
     section: Session
     description: Take breaks between activities.

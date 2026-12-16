@@ -1,36 +1,39 @@
 --[=====[
 [[SND Metadata]]
 author: Handler
-version: 0.3.3
+version: 0.3.4
 description: Modular ocean fishing, GATEs, retainers, inventory cleanup and HoH scheduler
 plugin_dependencies: []
 dependencies: []
 configs:
-  EnableGates:
+  GatesPriority:
     section: Activities
-    description: Run GATEs this session.
-    type: bool
-    default: true
-  EnableFishing:
+    description: Priority for GATEs (1 is highest, 0 disables).
+    type: int
+    default: 1
+    min: 0
+    max: 9
+  FishingPriority:
     section: Activities
-    description: Run ocean fishing this session.
-    type: bool
-    default: true
-  EnableRetainers:
+    description: Priority for ocean fishing (1 is highest, 0 disables).
+    type: int
+    default: 2
+    min: 0
+    max: 9
+  RetainersPriority:
     section: Activities
-    description: Run retainer ventures this session.
-    type: bool
-    default: true
-  EnableHoH:
+    description: Priority for retainer ventures (1 is highest, 0 disables).
+    type: int
+    default: 3
+    min: 0
+    max: 9
+  HoHPriority:
     section: Activities
-    description: Run Heaven-on-High this session.
-    type: bool
-    default: true
-  PriorityOrder:
-    section: Activities
-    description: Highest first. Checked activities omitted here run last.
-    type: string
-    default: "GATEs, Fishing, Retainers, HoH"
+    description: Priority for Heaven-on-High (1 is highest, 0 disables).
+    type: int
+    default: 4
+    min: 0
+    max: 9
   EnableBreaks:
     section: Session
     description: Take breaks between activities.
@@ -76,6 +79,10 @@ configs:
 -- All timing budgets are in seconds.
 Handler = Handler or {}
 Handler.CFG = {
+    GatesPriority = 1,
+    FishingPriority = 2,
+    RetainersPriority = 3,
+    HoHPriority = 4,
     EnableFishing = true,
     EnableGates = true,
     EnableRetainers = true,
@@ -120,7 +127,7 @@ Handler.CFG = {
     PollInterval = 1,
     QuietHoH = true
 }
-Handler.VERSION = "0.3.3"
+Handler.VERSION = "0.3.4"
 
 function Handler.ReadSessionToggle(key, fallback)
     local ok, value = pcall(function() return Config.GetBool(key, fallback) end)
@@ -130,9 +137,9 @@ end
 
 function Handler.ReadPriority(key, fallback)
     local ok, value = pcall(function() return Config.GetInt(key, fallback) end)
-    local rank = ok and tonumber(value)
-    if not rank then return fallback end
-    return math.max(1, math.min(9, math.floor(rank)))
+    local rank = ok and tonumber(value) or tonumber(fallback)
+    if not rank then return 0 end
+    return math.max(0, math.min(9, math.floor(rank)))
 end
 end)()
 
@@ -318,7 +325,48 @@ end
 function N.BellOpen() return Addons.GetAddon("RetainerList").Ready end
 function N.BellOccupied() return Svc.Condition[N.ConditionFlag.OccupiedSummoningBell] end
 function N.BellSessionActive() return N.BellOpen() or N.BellOccupied() or N.ARBusy() end
-function N.AtInn() return N.Territory() == S.innTerritory end
+local INN_TERRITORY_USE = 2
+-- Fallback inn room TerritoryType IDs when Excel is unavailable.
+local KNOWN_INN_TERRITORIES = {
+    [177] = true,  -- Mizzenmast Inn (Limsa Lominsa)
+    [178] = true,  -- The Hourglass (Ul'dah)
+    [179] = true,  -- The Roost (New Gridania)
+    [429] = true,  -- Cloud Nine (Ishgard)
+    [629] = true,  -- Bokairo Inn (Kugane)
+    [843] = true,  -- The Pendants Personal Suite (Crystarium)
+    [990] = true,  -- The Andron (Old Sharlayan)
+    [1205] = true, -- The For'ard Cabins (Tuliyollal)
+}
+local INN_FALLBACK_STABLE_TICKS = 5
+local innTerritoryCache = {}
+function N.IsInnTerritory(territory)
+    territory = territory or N.Territory()
+    if not territory or territory == 0 then return false end
+    local cached = innTerritoryCache[territory]
+    if cached ~= nil then return cached end
+    local ok, intended = pcall(function()
+        local row = Excel.GetRow("TerritoryType", territory)
+        local use = row:GetProperty("TerritoryIntendedUse")
+        return tonumber(tostring(use)) or tonumber(tostring(use):match("%((%d+)%)"))
+    end)
+    if ok and intended ~= nil then
+        local isInn = intended == INN_TERRITORY_USE
+        innTerritoryCache[territory] = isInn
+        return isInn
+    end
+    if KNOWN_INN_TERRITORIES[territory] then return true end
+    return nil
+end
+function N.AtInn()
+    local t = N.Territory()
+    if not t or t == 0 then return false end
+    local isInn = N.IsInnTerritory(t)
+    if isInn ~= nil then
+        if isInn then S.innTerritory = t end
+        return isInn
+    end
+    return S.innTerritory ~= nil and t == S.innTerritory
+end
 function N.AtGoldSaucer()
     local t = N.Territory()
     return t == N.GOLD_SAUCER or t == N.CHOCOBO_SQUARE
@@ -327,10 +375,31 @@ function N.ReturnToInn()
     if N.AtInn() then N.WaitUntil(N.Free,60,"Inn availability"); return end
     N.WaitUntil(N.Free,60,"Ready to travel")
     N.Log("Returning to inn")
+    local startTerritory = N.Territory()
+    local fallbackTerritory, stableTicks = nil, 0
     IPC.Lifestream.EnqueueInnShortcut(nil)
     N.Sleep(2)
     N.WaitUntil(function()
-        return N.AtInn() and N.Free() and not IPC.Lifestream.IsBusy()
+        if IPC.Lifestream.IsBusy() or not N.Free() then
+            fallbackTerritory, stableTicks = nil, 0
+            return false
+        end
+        if N.AtInn() then return true end
+        local t = N.Territory()
+        if S.innTerritory == nil and N.IsInnTerritory(t) == nil and t and t ~= 0 and t ~= startTerritory then
+            if t == fallbackTerritory then
+                stableTicks = stableTicks + 1
+            else
+                fallbackTerritory, stableTicks = t, 1
+            end
+            if stableTicks >= INN_FALLBACK_STABLE_TICKS then
+                S.innTerritory = t
+                return true
+            end
+        else
+            fallbackTerritory, stableTicks = nil, 0
+        end
+        return false
     end,300,"Return to inn")
     N.Sleep(1)
 end
@@ -365,15 +434,6 @@ function N.GoToGoldSaucer()
     assert(arrived, "[Handler] Timeout: Gold Saucer teleport")
     N.Sleep(2)
     N.Log("Arrived in Gold Saucer")
-end
-function N.VerifyInn()
-    S.innTerritory = N.Territory()
-    local ok, intended = pcall(function()
-        local row = Excel.GetRow("TerritoryType",S.innTerritory)
-        local use = row:GetProperty("TerritoryIntendedUse")
-        return tonumber(tostring(use)) or tonumber(tostring(use):match("%((%d+)%)"))
-    end)
-    if ok and intended ~= nil then assert(intended==2,"Start Handler inside an inn") end
 end
 end)()
 
@@ -4660,7 +4720,7 @@ function N.Stop()
 end
 
 
--- Default order for checked activities omitted from PriorityOrder.
+-- This order breaks ties and supplies the default priorities (1 is highest, 0 disables).
 local activities = {
     { key = "Gates", label = "GATEs", plugins = {"Saucy", "MappingTheRealm", "vnavmesh"},
       plan = N.PlanGate, run = N.RunGate },
@@ -4673,48 +4733,24 @@ local activities = {
 
 local function SessionActivities()
     local ordered = {}
-    local byName = {}
-    for _, activity in ipairs(activities) do
-        local key = "Enable" .. activity.key
-        C[key] = N.ReadSessionToggle(key, C[key])
-        byName[activity.key:lower()] = activity
-        byName[activity.label:lower()] = activity
-    end
-
-    local seen = {}
-    local function append(activity)
-        seen[activity] = true
-        if C["Enable" .. activity.key] then ordered[#ordered + 1] = activity end
-    end
-
-    -- An older imported launcher can still be using separate numeric priorities.
-    local ok, value = pcall(function()
-        if Config.Exists("PriorityOrder") then return Config.GetString("PriorityOrder") end
-    end)
-    if ok and type(value) == "string" then
-        for token in value:gmatch("[^,>]+") do
-            local name = token:match("^%s*(.-)%s*$")
-            if name ~= "" then
-                local activity = byName[name:lower()]
-                if not activity then return nil, "Unknown activity in PriorityOrder: " .. name end
-                if seen[activity] then return nil, "Activity repeated in PriorityOrder: " .. name end
-                append(activity)
-            end
-        end
-        for _, activity in ipairs(activities) do
-            if not seen[activity] then append(activity) end
-        end
-    else
-        for position, activity in ipairs(activities) do
-            activity.rank = N.ReadPriority(activity.key .. "Priority", position)
+    for position, activity in ipairs(activities) do
+        local priorityKey = activity.key .. "Priority"
+        local enableKey = "Enable" .. activity.key
+        local fallback = C[priorityKey]
+        if fallback == nil then fallback = C[enableKey] == false and 0 or position end
+        local rank = N.ReadPriority(priorityKey, fallback)
+        C[priorityKey] = rank
+        C[enableKey] = rank > 0
+        if rank > 0 then
+            activity.rank = rank
             activity.defaultRank = position
-            append(activity)
+            ordered[#ordered + 1] = activity
         end
-        table.sort(ordered, function(a, b)
-            if a.rank == b.rank then return a.defaultRank < b.defaultRank end
-            return a.rank < b.rank
-        end)
     end
+    table.sort(ordered, function(a, b)
+        if a.rank == b.rank then return a.defaultRank < b.defaultRank end
+        return a.rank < b.rank
+    end)
     for _, key in ipairs({"EnableBreaks", "EnableInventoryCleanup", "EnableHoardAchievements", "EnableTankAchievements", "StopOnAchievement"}) do
         C[key] = N.ReadSessionToggle(key, C[key] or false)
     end
@@ -4768,10 +4804,9 @@ function N.ChooseActivity(ordered, now)
 end
 
 function N.Start()
-    local ordered, err = SessionActivities()
-    if not ordered then N.Log(err); return end
+    local ordered = SessionActivities()
     if #ordered == 0 then
-        N.Log("No activities selected. Select activities in Handler settings.")
+        N.Log("No activities enabled. Set at least one activity priority above 0 in Handler settings.")
         return
     end
     CheckPlugins(ordered)
@@ -4790,7 +4825,6 @@ function N.Start()
     if N.plugins.autoretainer then
         assert(not IPC.AutoRetainer.GetMultiModeEnabled(), "Disable AutoRetainer multi-mode")
     end
-    if C.EnableFishing or C.EnableRetainers then N.VerifyInn() end
     N.ResetStats()
     N.SampleQuickExplorations()
     local nextRetainerSample = os.time() + 30

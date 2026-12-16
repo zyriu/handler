@@ -1,5 +1,5 @@
 -- Run from the repository root with Lua 5.4.
-local function session(settings, plugins, now, afterRun)
+local function session(settings, plugins, now, afterRun, territory, territoryUses)
     local env = setmetatable({}, { __index = _G })
     env.os = setmetatable({ time = function() return now end }, { __index = os })
     local function setting(key, fallback)
@@ -11,7 +11,20 @@ local function session(settings, plugins, now, afterRun)
         Exists = function(key) return settings[key] ~= nil end,
     }
     env.Player = { Available = true }
-    env.Svc = { PluginInterface = { InstalledPlugins = {} }, ClientState = { TerritoryType = 144 } }
+    env.Svc = {
+        PluginInterface = { InstalledPlugins = {} },
+        ClientState = { TerritoryType = territory or 144 },
+    }
+    if territoryUses then
+        env.Excel = {
+            GetRow = function(sheet, id)
+                assert(sheet == "TerritoryType")
+                local use = territoryUses[id]
+                if use == nil then return nil end
+                return { GetProperty = function(_, prop) assert(prop == "TerritoryIntendedUse"); return use end }
+            end,
+        }
+    end
     for _, name in ipairs(plugins) do
         table.insert(env.Svc.PluginInterface.InstalledPlugins, { IsLoaded = true, InternalName = name })
     end
@@ -29,7 +42,6 @@ local function session(settings, plugins, now, afterRun)
     h.Log = function(msg) logs[#logs + 1] = msg end
     h.LogOnly = h.Log
     h.InitializeInterfaces = function() end
-    h.VerifyInn = function() h.state.innTerritory = 144 end
     h.MuteGame = function() h.state.muted = true end
     h.RestoreSound = function() h.state.muted = false end
     h.Report = function() ran.reports = (ran.reports or 0) + 1 end
@@ -56,44 +68,62 @@ local function session(settings, plugins, now, afterRun)
     h.RunHoH = function() finish("HoH") end
     env.InstancedContent = { DeepDungeon = { IsActive = false } }
     loadModule("scheduler.lua")
-    return h, ran, logs, env.IPC, env.Config
+    return h, ran, logs, env.IPC, env.Config, env
 end
 
-local function choices(gateRank, fishingRank)
-    return { EnableGates = true, GatesPriority = gateRank, EnableFishing = true, FishingPriority = fishingRank,
-        EnableHoH = false, EnableRetainers = false, EnableBreaks = false }
+local function choices(gateRank, fishingRank, retainersRank, hohRank)
+    return {
+        GatesPriority = gateRank or 0,
+        FishingPriority = fishingRank or 0,
+        RetainersPriority = retainersRank or 0,
+        HoHPriority = hohRank or 0,
+        EnableBreaks = false,
+    }
 end
 local both = {"Saucy", "MappingTheRealm", "vnavmesh", "Lifestream", "AutoHook"}
 
-for _, case in ipairs({{1, 2, "Gates"}, {2, 1, "Fishing"}, {1, 1, "Gates"}}) do
+for _, case in ipairs({{1, 2, "Gates"}, {2, 1, "Fishing"}, {1, 1, "Gates"}, {0, 1, "Fishing"}, {2, 0, "Gates"}}) do
     local h, ran = session(choices(case[1], case[2]), both, 7390)
     h.Start()
     assert(ran[1] == case[3] and #ran == 1 and ran.reports == 1)
 end
 
--- Settings APIs without the new field lookup still honor the saved numeric priorities.
+-- Priority 0 disables an activity; 1 is highest.
 do
-    local h, ran, _, _, config = session(choices(2, 1), both, 7390)
-    config.Exists = nil
+    local settings = { RetainersPriority = 0, FishingPriority = 1, HoHPriority = 2, GatesPriority = 0, EnableBreaks = false }
+    local h, ran, logs
+    h, ran, logs = session(settings, both, 7390, function(key)
+        if key == "Fishing" then
+            assert(not h.CFG.EnableRetainers and not h.CFG.EnableGates and h.CFG.EnableFishing and h.CFG.EnableHoH)
+            return 7400
+        end
+    end)
     h.Start()
-    assert(ran[1] == "Fishing")
+    assert(h.CFG.RetainersPriority == 0 and h.CFG.GatesPriority == 0 and h.CFG.FishingPriority == 1 and h.CFG.HoHPriority == 2)
+    assert(table.concat(logs, "\n"):find("priority: Ocean Fishing > HoH", 1, true))
+    assert(table.concat(ran, ",") == "Fishing,HoH" and ran.reports == 1)
 end
 
--- The compact order wins over older ranks. Checked activities omitted from it go last.
-for _, case in ipairs({{"Ocean Fishing > GATEs", "Fishing"}, {"  hOh , FISHING  ", "Fishing"},
-                        {"gates, fishing", "Gates"}, {"", "Gates"}}) do
-    local settings = choices(1, 2)
-    settings.PriorityOrder = case[1]
-    local h, ran = session(settings, both, 7390)
-    h.Start()
-    assert(ran[1] == case[2])
-end
-for _, invalid in ipairs({"GATEs, GATES", "Fshing"}) do
-    local settings = choices(1, 2)
-    settings.PriorityOrder = invalid
+-- Stale legacy toggles or PriorityOrder keys are ignored in favor of numeric priorities.
+do
+    local settings = choices(2, 1)
+    settings.EnableGates = false
+    settings.EnableFishing = false
+    settings.PriorityOrder = "GATEs, Fishing"
     local h, ran, logs = session(settings, both, 7390)
     h.Start()
-    assert(#ran == 0 and not h.state.muted and logs[1]:find("PriorityOrder", 1, true))
+    assert(h.CFG.GatesPriority == 2 and h.CFG.FishingPriority == 1 and ran[1] == "Fishing")
+    assert(table.concat(logs, "\n"):find("priority: Ocean Fishing > GATEs", 1, true))
+end
+
+-- Out-of-range priorities clamp to 0..9 (negative disables).
+do
+    local settings = choices(-2, 15, 0, 5)
+    local h, ran = session(settings, both, 7390)
+    h.Start()
+    assert(h.CFG.GatesPriority == 0 and not h.CFG.EnableGates)
+    assert(h.CFG.FishingPriority == 9 and h.CFG.HoHPriority == 5)
+    assert(ran[1] == "HoH")
 end
 
 -- The current GATE has expired. Fish even though the next GATE is within the voyage.
@@ -102,8 +132,7 @@ h.Start()
 assert(ran[1] == "Fishing")
 
 -- One continuous session across a filler attempt, an overlapping GATE, and a still-open voyage.
-local three = choices(1, 2)
-three.EnableHoH = true
+local three = choices(1, 2, 0, 3)
 h, ran = session(three, both, 6900, function(key, now)
     if key == "HoH" then assert(now == 6900); return 7180 end
     if key == "Gates" then assert(now == 7180); return 7400 end
@@ -117,8 +146,7 @@ h, ran = session(choices(1, 2), {"Saucy", "MappingTheRealm", "vnavmesh"}, 7390)
 h.Start()
 assert(ran[1] == "Gates" and not h.CFG.EnableFishing)
 
-local fishingOnly = choices(1, 2)
-fishingOnly.EnableGates = false
+local fishingOnly = choices(0, 2)
 local logs, ipc
 h, ran, logs = session(fishingOnly, {"AutoHook", "Lifestream"}, 7390)
 h.Start()
@@ -133,14 +161,111 @@ ipc.AutoRetainer.GetMultiModeEnabled = function() return false end
 h.Start()
 assert(ran[1] == "Fishing")
 
-local off = { EnableFishing = false, EnableGates = false, EnableRetainers = false, EnableHoH = false }
-h, ran = session(off, {}, 7390)
+local off = choices(0, 0, 0, 0)
+h, ran, logs = session(off, {}, 7390)
 h.Start()
 assert(#ran == 0 and not h.state.muted and not ran.reports)
-off.EnableHoH = true
+assert(logs[1]:find("above 0", 1, true))
+off.HoHPriority = 1
 h, ran = session(off, {"vnavmesh"}, 7390)
 h.Start()
 assert(ran[1] == "HoH")
+
+-- Initializing from outside an inn works and detects any inn territory dynamically.
+do
+    local territoryUses = { [613] = 1, [129] = 0, [177] = "TerritoryIntendedUse(2)", [629] = 2 }
+    local allPlugins = {"AutoHook", "Lifestream", "vnavmesh", "AutoRetainer"}
+    local now = 7390
+    local hInn, ranInn, _, ipcInn, _, envInn = session(choices(0, 1, 2, 0), allPlugins, now, nil, 613, territoryUses)
+    ipcInn.AutoRetainer = {
+        IsBusy = function() return false end,
+        GetMultiModeEnabled = function() return false end,
+        AreAnyRetainersAvailableForCurrentChara = function() return false end,
+    }
+    hInn.Start()
+    assert(ranInn[1] == "Fishing" and not hInn.AtInn())
+
+    hInn.CFG.EnableFishing, hInn.CFG.EnableRetainers = true, true
+    hInn.state.lastFishing = -1
+    ipcInn.AutoRetainer.AreAnyRetainersAvailableForCurrentChara = function() return true end
+    assert(hInn.PlanFishing(7000).ReadyAt == 7200 - hInn.CFG.InnTravelBudget)
+    assert(hInn.PlanRetainers(7000).Duration == hInn.CFG.InnTravelBudget + hInn.CFG.RetainerBudget)
+
+    local enqueued, busy, step = 0, false, 0
+    ipcInn.Lifestream = {
+        IsBusy = function() return busy end,
+        EnqueueInnShortcut = function() enqueued = enqueued + 1; busy = true end,
+    }
+    hInn.Sleep = function(seconds)
+        now = now + seconds
+        envInn.os.time = function() return now end
+        step = step + 1
+        if step == 1 then
+            -- Intermediate city zone is not an inn, even if Lifestream briefly reports idle.
+            envInn.Svc.ClientState.TerritoryType = 129
+            busy = false
+        elseif step == 2 then
+            -- Arriving in an inn while Lifestream is still busy keeps waiting.
+            envInn.Svc.ClientState.TerritoryType = 177
+            busy = true
+        elseif step == 3 then
+            busy = false
+        end
+    end
+    hInn.ReturnToInn()
+    assert(enqueued == 1 and step == 4 and hInn.AtInn() and hInn.state.innTerritory == 177)
+    assert(hInn.PlanFishing(7000).ReadyAt == 7200)
+    assert(hInn.PlanRetainers(7000).Duration == hInn.CFG.RetainerBudget)
+
+    -- Already in an inn skips Lifestream travel; other inn rooms also count as an inn.
+    hInn.ReturnToInn()
+    assert(enqueued == 1)
+    envInn.Svc.ClientState.TerritoryType = 629
+    assert(hInn.AtInn() and hInn.state.innTerritory == 629)
+    envInn.Svc.ClientState.TerritoryType = 0
+    assert(not hInn.AtInn())
+end
+
+-- Fallback when Excel is unavailable recognizes known inns immediately and avoids locking on intermediate zones.
+do
+    -- Starting already inside a known inn does not invoke Lifestream or time out.
+    local hKnown, _, _, ipcKnown = session(choices(0, 1), both, 7000, nil, 177)
+    local knownEnqueued = 0
+    ipcKnown.Lifestream = {
+        IsBusy = function() return false end,
+        EnqueueInnShortcut = function() knownEnqueued = knownEnqueued + 1 end,
+    }
+    assert(hKnown.AtInn() and hKnown.state.innTerritory == 177)
+    hKnown.ReturnToInn()
+    assert(knownEnqueued == 0)
+
+    -- Unlisted future inn requires stable idle ticks so brief intermediate-city idle gaps do not poison innTerritory.
+    local now = 7000
+    local hFallback, _, _, ipcFallback, _, envFallback = session(choices(0, 1), both, now, nil, 144)
+    assert(not hFallback.AtInn())
+    local busy, step = false, 0
+    ipcFallback.Lifestream = {
+        IsBusy = function() return busy end,
+        EnqueueInnShortcut = function() busy = true end,
+    }
+    hFallback.Sleep = function(seconds)
+        now = now + seconds
+        envFallback.os.time = function() return now end
+        step = step + 1
+        if step == 1 then
+            -- Brief idle blip in intermediate city zone must not lock innTerritory.
+            envFallback.Svc.ClientState.TerritoryType = 129
+            busy = false
+        elseif step == 2 then
+            busy = true
+        elseif step == 3 then
+            envFallback.Svc.ClientState.TerritoryType = 9999
+            busy = false
+        end
+    end
+    hFallback.ReturnToInn()
+    assert(step == 8 and hFallback.state.innTerritory == 9999 and hFallback.AtInn())
+end
 
 -- Exercise filling a timed gap, using a conservative departure when HoH changes territory.
 h.CFG.EnableHoH, h.CFG.EnableGates, h.CFG.EnableBreaks = true, true, true
@@ -177,4 +302,4 @@ h.AutoHookConfigType = {
 }
 assert(h.SetAutoHookOcean(true) and ahCfg.OceanTrip.FullAuto and ahCfg.AutoOceanFish and ahSaves == 1)
 assert(h.SetAutoHookOcean(false) and not ahCfg.OceanTrip.FullAuto and ahCfg.AutoOceanFish and ahSaves == 2)
-print("Priority, ties, voyage overlaps, disabled modules, gaps, breaks and AutoHook ocean toggle passed.")
+print("Priority, ties, voyage overlaps, disabled modules, any-zone init, gaps, breaks and AutoHook ocean toggle passed.")

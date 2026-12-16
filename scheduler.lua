@@ -44,7 +44,7 @@ function N.Stop()
 end
 
 
--- Default order for checked activities omitted from PriorityOrder.
+-- This order breaks ties and supplies the default priorities (1 is highest, 0 disables).
 local activities = {
     { key = "Gates", label = "GATEs", plugins = {"Saucy", "MappingTheRealm", "vnavmesh"},
       plan = N.PlanGate, run = N.RunGate },
@@ -57,48 +57,24 @@ local activities = {
 
 local function SessionActivities()
     local ordered = {}
-    local byName = {}
-    for _, activity in ipairs(activities) do
-        local key = "Enable" .. activity.key
-        C[key] = N.ReadSessionToggle(key, C[key])
-        byName[activity.key:lower()] = activity
-        byName[activity.label:lower()] = activity
-    end
-
-    local seen = {}
-    local function append(activity)
-        seen[activity] = true
-        if C["Enable" .. activity.key] then ordered[#ordered + 1] = activity end
-    end
-
-    -- An older imported launcher can still be using separate numeric priorities.
-    local ok, value = pcall(function()
-        if Config.Exists("PriorityOrder") then return Config.GetString("PriorityOrder") end
-    end)
-    if ok and type(value) == "string" then
-        for token in value:gmatch("[^,>]+") do
-            local name = token:match("^%s*(.-)%s*$")
-            if name ~= "" then
-                local activity = byName[name:lower()]
-                if not activity then return nil, "Unknown activity in PriorityOrder: " .. name end
-                if seen[activity] then return nil, "Activity repeated in PriorityOrder: " .. name end
-                append(activity)
-            end
-        end
-        for _, activity in ipairs(activities) do
-            if not seen[activity] then append(activity) end
-        end
-    else
-        for position, activity in ipairs(activities) do
-            activity.rank = N.ReadPriority(activity.key .. "Priority", position)
+    for position, activity in ipairs(activities) do
+        local priorityKey = activity.key .. "Priority"
+        local enableKey = "Enable" .. activity.key
+        local fallback = C[priorityKey]
+        if fallback == nil then fallback = C[enableKey] == false and 0 or position end
+        local rank = N.ReadPriority(priorityKey, fallback)
+        C[priorityKey] = rank
+        C[enableKey] = rank > 0
+        if rank > 0 then
+            activity.rank = rank
             activity.defaultRank = position
-            append(activity)
+            ordered[#ordered + 1] = activity
         end
-        table.sort(ordered, function(a, b)
-            if a.rank == b.rank then return a.defaultRank < b.defaultRank end
-            return a.rank < b.rank
-        end)
     end
+    table.sort(ordered, function(a, b)
+        if a.rank == b.rank then return a.defaultRank < b.defaultRank end
+        return a.rank < b.rank
+    end)
     for _, key in ipairs({"EnableBreaks", "EnableInventoryCleanup", "EnableHoardAchievements", "EnableTankAchievements", "StopOnAchievement"}) do
         C[key] = N.ReadSessionToggle(key, C[key] or false)
     end
@@ -152,10 +128,9 @@ function N.ChooseActivity(ordered, now)
 end
 
 function N.Start()
-    local ordered, err = SessionActivities()
-    if not ordered then N.Log(err); return end
+    local ordered = SessionActivities()
     if #ordered == 0 then
-        N.Log("No activities selected. Select activities in Handler settings.")
+        N.Log("No activities enabled. Set at least one activity priority above 0 in Handler settings.")
         return
     end
     CheckPlugins(ordered)
@@ -174,7 +149,6 @@ function N.Start()
     if N.plugins.autoretainer then
         assert(not IPC.AutoRetainer.GetMultiModeEnabled(), "Disable AutoRetainer multi-mode")
     end
-    if C.EnableFishing or C.EnableRetainers then N.VerifyInn() end
     N.ResetStats()
     N.SampleQuickExplorations()
     local nextRetainerSample = os.time() + 30

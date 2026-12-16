@@ -1,6 +1,10 @@
 -- All timing budgets are in seconds.
 Handler = Handler or {}
 Handler.CFG = {
+    GatesPriority = 1,
+    FishingPriority = 2,
+    RetainersPriority = 3,
+    HoHPriority = 4,
     EnableFishing = true,
     EnableGates = true,
     EnableRetainers = true,
@@ -45,7 +49,7 @@ Handler.CFG = {
     PollInterval = 1,
     QuietHoH = true
 }
-Handler.VERSION = "0.3.3"
+Handler.VERSION = "0.3.4"
 
 function Handler.ReadSessionToggle(key, fallback)
     local ok, value = pcall(function() return Config.GetBool(key, fallback) end)
@@ -55,7 +59,7 @@ end
 
 function Handler.ReadPriority(key, fallback)
     local ok, value = pcall(function() return Config.GetInt(key, fallback) end)
-    local rank = ok and tonumber(value)
-    if not rank then return fallback end
-    return math.max(1, math.min(9, math.floor(rank)))
+    local rank = ok and tonumber(value) or tonumber(fallback)
+    if not rank then return 0 end
+    return math.max(0, math.min(9, math.floor(rank)))
 end
