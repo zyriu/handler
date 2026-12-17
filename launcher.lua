@@ -1,7 +1,7 @@
 --[=====[
 [[SND Metadata]]
 author: Handler
-version: 0.3.4
+version: 0.3.5
 description: Modular ocean fishing, GATEs, retainers, inventory cleanup and HoH scheduler
 plugin_dependencies: []
 dependencies: []

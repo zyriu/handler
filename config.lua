@@ -49,7 +49,7 @@ Handler.CFG = {
     PollInterval = 1,
     QuietHoH = true
 }
-Handler.VERSION = "0.3.4"
+Handler.VERSION = "0.3.5"
 
 function Handler.ReadSessionToggle(key, fallback)
     local ok, value = pcall(function() return Config.GetBool(key, fallback) end)

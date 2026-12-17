@@ -13,7 +13,11 @@ end
 function N.Stop()
     if not S.started then pcall(N.RestoreSound); return end
     S.stopping = true
-    if S.ownsGate then pcall(function() if N.GateRunning() then N.GateStop:Invoke(nil,nil) end end) end
+    if S.ownsGate then
+        pcall(function() if N.GateRunning() then N.InvokeGateMethod(N.GateStop) end end)
+        S.ownsGate = false
+    end
+    if N.RestoreSaucySettings then pcall(N.RestoreSaucySettings) end
     if C.EnableFishing then
         pcall(function()
             if not N.FishingRunning() then

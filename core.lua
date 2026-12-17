@@ -2,7 +2,7 @@
 local N = assert(Handler, "Load config.lua first")
 local C = N.CFG
 N.state = { activity = "Idle", started = false, stopping = false, lastFishing = -1,
-    lastGate = -1, retainerRetryAt = 0, previousGatePlan = nil,
+    lastGate = -1, retainerRetryAt = 0, previousGatePlan = nil, saucySaved = nil,
     ownsGate = false, ownsAR = false, ownsBellPath = false, ownsCleanup = false, muted = false }
 local S = N.state
 N.RUBY_SEA, N.GOLD_SAUCER, N.CHOCOBO_SQUARE = 613, 144, 388
@@ -59,31 +59,101 @@ function N.RestoreSound()
     end
 end
 
+local function FindStaticMethod(t, name)
+    if not t then return nil end
+    local ok, direct = pcall(function() return t:GetMethod(name) end)
+    if ok and direct ~= nil and direct.IsStatic then return direct end
+    local best, bestCount = nil, math.huge
+    for m in luanet.each(t:GetMethods()) do
+        if tostring(m.Name) == name and m.IsStatic then
+            local count = m:GetParameters().Length
+            if count < bestCount then
+                best, bestCount = m, count
+                if count == 0 then break end
+            end
+        end
+    end
+    return best
+end
+
 -- Resolve plugin interfaces only after all dependencies have loaded.
 function N.InitializeInterfaces()
     luanet.load_assembly("Dalamud")
     N.ConditionFlag = assert(luanet.import_type("Dalamud.Game.ClientState.Conditions.ConditionFlag"))
+    local AppDomain = luanet.import_type("System.AppDomain")
+    local assemblies = AppDomain.CurrentDomain:GetAssemblies()
     if N.plugins.saucy then
-        N.GateType = N.FindType("Saucy.GoldSaucerGateRunner", not C.EnableGates)
+        local saucyAsm, saucyPluginType = nil, nil
+        local bindingOk, staticAllFlags = pcall(function()
+            local Enum = luanet.import_type("System.Enum")
+            return Enum.Parse(N.FindType("System.Reflection.BindingFlags"), "Public, NonPublic, Static")
+        end)
+        if not bindingOk then staticAllFlags = nil end
+        for i = assemblies.Length - 1, 0, -1 do
+            local asm = assemblies[i]
+            local pluginType = asm:GetType("Saucy.Saucy")
+            if pluginType ~= nil then
+                if not saucyAsm then saucyAsm, saucyPluginType = asm, pluginType end
+                local ok, active = pcall(function()
+                    local pMember = (staticAllFlags and (pluginType:GetField("P", staticAllFlags) or pluginType:GetProperty("P", staticAllFlags)))
+                        or pluginType:GetField("P") or pluginType:GetProperty("P")
+                    local cMember = (staticAllFlags and (pluginType:GetProperty("C", staticAllFlags) or pluginType:GetField("C", staticAllFlags)))
+                        or pluginType:GetProperty("C") or pluginType:GetField("C")
+                    local cVal = cMember and cMember:GetValue(nil)
+                    if cVal == nil then return false end
+                    if pMember ~= nil then
+                        return pMember:GetValue(nil) ~= nil
+                    end
+                    return true
+                end)
+                if ok and active then
+                    saucyAsm, saucyPluginType = asm, pluginType
+                    break
+                end
+            end
+        end
+        N.SaucyPluginType = saucyPluginType
+        N.GateType = saucyAsm and saucyAsm:GetType("Saucy.GoldSaucerGateRunner")
+            or N.FindType("Saucy.GoldSaucerGateRunner", not C.EnableGates)
         N.GateRunningProperty = N.GateType and N.GateType:GetProperty("IsRunning")
     end
     if C.EnableGates then
-        N.GateStart = assert(N.GateType:GetMethod("Start"))
-        N.GateStop = assert(N.GateType:GetMethod("Stop"))
+        N.GateStart = assert(FindStaticMethod(N.GateType, "Start"), "Saucy GATE Start method unavailable")
+        N.GateStop = assert(FindStaticMethod(N.GateType, "Stop"), "Saucy GATE Stop method unavailable")
         assert(N.GateRunningProperty, "Saucy GATE status unavailable")
         N.GateStatusProperty = assert(N.GateType:GetProperty("Status"))
         -- Optional: track actual runner phases instead of localized status text.
+        N.GatePhaseField = nil
+        N.GatePhaseNames = nil
         local ok, field = pcall(function()
             local Enum = luanet.import_type("System.Enum")
             local flags = Enum.Parse(N.FindType("System.Reflection.BindingFlags"), "Static, NonPublic")
             return N.GateType:GetField("phase", flags)
         end)
-        if ok then N.GatePhaseField = field end
+        if ok and field ~= nil then
+            N.GatePhaseField = field
+            local mapOk, map = pcall(function()
+                local enumType = field.FieldType
+                if not enumType then return nil end
+                local Enum = luanet.import_type("System.Enum")
+                local Convert = luanet.import_type("System.Convert")
+                local namesList = {}
+                for name in luanet.each(Enum.GetNames(enumType)) do
+                    namesList[#namesList + 1] = tostring(name)
+                end
+                local out, idx = {}, 0
+                for val in luanet.each(Enum.GetValues(enumType)) do
+                    idx = idx + 1
+                    local n = tonumber(Convert.ToInt32(val))
+                    if n ~= nil and namesList[idx] then out[n] = namesList[idx] end
+                end
+                return next(out) and out or nil
+            end)
+            if mapOk and map then N.GatePhaseNames = map end
+        end
     end
     -- Watch for trips started outside Handler even when scheduled fishing is disabled.
     if not N.plugins.autohook then return end
-    local AppDomain = luanet.import_type("System.AppDomain")
-    local assemblies = AppDomain.CurrentDomain:GetAssemblies()
     local ahAsm, ahCfgType = nil, nil
     for i = assemblies.Length - 1, 0, -1 do
         local asm = assemblies[i]
@@ -141,6 +211,36 @@ function N.SetAutoHookOcean(enabled)
     end
     return true
 end
+function N.InvokeGateMethod(method)
+    assert(method, "Saucy GATE method unavailable")
+    local params = method:GetParameters()
+    if not params or params.Length == 0 then
+        return method:Invoke(nil, nil)
+    end
+    local Array = luanet.import_type("System.Array")
+    local ObjT = N.FindType("System.Object")
+    local args = Array.CreateInstance(ObjT, params.Length)
+    local idx = 0
+    for p in luanet.each(params) do
+        local val = nil
+        local pt = p.ParameterType
+        local paramTypeName = (type(pt) == "string" and pt)
+            or (pt and pt.FullName)
+            or tostring(pt)
+        if tostring(p.Name) == "onlyTournaments" then
+            val = false
+        elseif p.HasDefaultValue then
+            val = p.DefaultValue
+        elseif paramTypeName == "System.Boolean" then
+            val = false
+        end
+        if val ~= nil then
+            args:SetValue(val, idx)
+        end
+        idx = idx + 1
+    end
+    return method:Invoke(nil, args)
+end
 function N.GateRunning()
     return N.GateRunningProperty ~= nil and N.GateRunningProperty:GetValue(nil) == true
 end
@@ -151,10 +251,22 @@ function N.GatePhase()
     if not N.GatePhaseField then return nil end
     local ok, value = pcall(function()
         local v = N.GatePhaseField:GetValue(nil)
-        local names = {[0]="Waiting",[1]="Bell",[2]="Preparing",[3]="Travel",[4]="Joining",[5]="Playing",[6]="Resume"}
-        local n = tonumber(tostring(v))
-        if n ~= nil then return names[n] end
-        return tostring(v)
+        if v == nil then return nil end
+        local s
+        if (type(v) == "userdata" or type(v) == "table") and v.ToString then
+            s = tostring(v:ToString())
+        else
+            s = tostring(v)
+        end
+        local n = tonumber(s)
+        if n ~= nil then
+            if N.GatePhaseNames and N.GatePhaseNames[n] then
+                return N.GatePhaseNames[n]
+            end
+            local fallback = {[0]="Waiting",[1]="Bell",[2]="Preparing",[3]="Travel",[4]="Joining",[5]="Playing",[6]="Tournament",[7]="Resume"}
+            return fallback[n]
+        end
+        return s
     end)
     return ok and value or nil
 end

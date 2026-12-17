@@ -67,17 +67,96 @@ function N.PlanGate(now)
     N.LogGatePlan(plan)
     return plan
 end
+local function CreateEmptyList(listType)
+    local Array = luanet.import_type("System.Array")
+    local emptyTypes = Array.CreateInstance(N.FindType("System.Type"), 0)
+    local ctor = assert(listType:GetConstructor(emptyTypes), "BetweenGatesGames list constructor unavailable")
+    local emptyArgs = Array.CreateInstance(N.FindType("System.Object"), 0)
+    return assert(ctor:Invoke(emptyArgs), "Failed to instantiate empty BetweenGatesGames list")
+end
+
+function N.RestoreSaucySettings()
+    local saved = S.saucySaved
+    if not saved then return end
+    S.saucySaved = nil
+    local settings = saved.settings
+    if not settings then return end
+    local function restore(prop, value)
+        if not prop then return end
+        local ok, err = pcall(function() prop:SetValue(settings, value) end)
+        if not ok then
+            N.LogOnly("Saucy setting restore failed: " .. tostring(err))
+        end
+    end
+    restore(saved.gamesProp, saved.games)
+    restore(saved.modeProp, saved.mode)
+    restore(saved.bellProp, saved.bell)
+    restore(saved.tourneyProp, saved.tourney)
+end
+
 function N.ConfigureSaucyIdle()
-    local plugin=N.FindType("Saucy.Saucy")
-    local settings=plugin:GetProperty("C"):GetValue(nil).GoldSaucerGates
-    local mode=settings:GetType():GetProperty("BetweenGates")
-    local idleField=assert(mode.PropertyType:GetField("Idle"),"Installed Saucy version does not support Idle")
-    mode:SetValue(settings,idleField:GetValue(nil))
-    settings.RetainerBellTrips=false
+    local plugin = N.SaucyPluginType or N.FindType("Saucy.Saucy")
+    local cfg = assert(plugin:GetProperty("C"):GetValue(nil), "Saucy configuration unavailable")
+    local settings = assert(cfg.GoldSaucerGates, "Saucy GATE settings unavailable")
+    local settingsType = settings:GetType()
+    local saved = S.saucySaved or { settings = settings }
+    S.saucySaved = saved
+
+    local gamesProp = settingsType:GetProperty("BetweenGatesGames")
+    if gamesProp then
+        local currentGames = gamesProp:GetValue(settings)
+        if currentGames ~= nil and currentGames.Count > 0 then
+            local emptyList = CreateEmptyList(gamesProp.PropertyType)
+            gamesProp:SetValue(settings, emptyList)
+            if not saved.gamesProp then
+                saved.gamesProp = gamesProp
+                saved.games = currentGames
+            end
+        end
+    end
+
+    local modeProp = settingsType:GetProperty("BetweenGates")
+    if modeProp then
+        local idleField = modeProp.PropertyType:GetField("Idle")
+        if not gamesProp then
+            assert(idleField, "Installed Saucy version does not support Idle")
+        end
+        if idleField then
+            local idleVal = idleField:GetValue(nil)
+            local currentMode = modeProp:GetValue(settings)
+            if tostring(currentMode) ~= tostring(idleVal) then
+                modeProp:SetValue(settings, idleVal)
+                if not saved.modeProp then
+                    saved.modeProp = modeProp
+                    saved.mode = currentMode
+                end
+            end
+        end
+    elseif not gamesProp then
+        error("Installed Saucy version does not support Idle mode")
+    end
+
+    local bellProp = settingsType:GetProperty("RetainerBellTrips")
+    if bellProp and bellProp:GetValue(settings) == true then
+        bellProp:SetValue(settings, false)
+        if not saved.bellProp then
+            saved.bellProp = bellProp
+            saved.bell = true
+        end
+    end
+
+    local tourneyProp = settingsType:GetProperty("JoinOpenTournaments")
+    if tourneyProp and tourneyProp:GetValue(settings) == true then
+        tourneyProp:SetValue(settings, false)
+        if not saved.tourneyProp then
+            saved.tourneyProp = tourneyProp
+            saved.tourney = true
+        end
+    end
 end
 local function PhaseOrStatus(status)
     local phase=N.GatePhase()
-    if phase=="Waiting" or phase=="Bell" or phase=="Preparing" or phase=="Travel" or phase=="Joining" or phase=="Playing" or phase=="Resume" then
+    if phase=="Waiting" or phase=="Bell" or phase=="Preparing" or phase=="Travel" or phase=="Joining" or phase=="Playing" or phase=="Tournament" or phase=="Resume" then
         return phase
     end
     -- Fallback for an English client if the private field has changed.
@@ -95,6 +174,7 @@ function N.RunGate(plan)
     s.gateAttempts=s.gateAttempts+1
     local ok,err=pcall(N.ConfigureSaucyIdle)
     if not ok then
+        N.RestoreSaucySettings()
         s.gateMissed=s.gateMissed+1
         N.Log("Saucy Idle configuration failed: "..tostring(err))
         S.activity="Idle"
@@ -105,6 +185,7 @@ function N.RunGate(plan)
     N.GoToGoldSaucer()
     local entryDeadline=slot+N.GateEntryDuration(name)-30
     if os.time()>=entryDeadline then
+        N.RestoreSaucySettings()
         s.gateMissed=s.gateMissed+1
         N.Log("GATE entry missed")
         S.activity="Idle"
@@ -112,10 +193,15 @@ function N.RunGate(plan)
     end
     while os.time()<slot-100 do N.Sleep(1) end
     N.Log("Starting Saucy GATE runner")
-    local started,result=pcall(function() return N.GateStart:Invoke(nil,nil) end)
+    local started,result=pcall(N.InvokeGateMethod, N.GateStart)
     if not started or result~=true then
+        N.RestoreSaucySettings()
         s.gateMissed=s.gateMissed+1
-        N.Log("Saucy refused to start: "..tostring(result))
+        if not started then
+            N.Log("Saucy start call failed: "..tostring(result))
+        else
+            N.Log("Saucy refused to start: "..tostring(result))
+        end
         S.activity="Idle"
         return
     end
@@ -151,8 +237,16 @@ function N.RunGate(plan)
         end
         N.Sleep(1)
     end
-    if N.GateRunning() then N.GateStop:Invoke(nil,nil) end
-    S.ownsGate=false
+    if N.GateRunning() then
+        local stopped, stopErr = pcall(N.InvokeGateMethod, N.GateStop)
+        if not stopped then
+            N.Log("Saucy stop call failed: " .. tostring(stopErr))
+        end
+    end
+    if not N.GateRunning() then
+        S.ownsGate = false
+        N.RestoreSaucySettings()
+    end
     N.WaitUntil(N.Free,120,"GATE exit")
     if entered and finished then
         s.gateFinished=s.gateFinished+1
