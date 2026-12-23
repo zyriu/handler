@@ -45,4 +45,11 @@ assert(visit(false, false) == 0, "Empty bell visit ran cleanup")
 assert(visit(true, false) == 1, "Cleared ventures should run one cleanup pass")
 H.CFG.EnableInventoryCleanup = false
 assert(visit(true, false) == 0, "Disabled inventory cleanup should not run")
+
+-- Failed inn travel schedules a retry instead of crashing the session.
+H.AtInn = function() return false end
+H.ReturnToInn = function(optional) assert(optional == true); return false end
+H.state.retainerRetryAt = 0
+H.RunRetainers({ Deadline = now + 120 })
+assert(H.state.activity == "Idle" and H.state.retainerRetryAt == now + H.CFG.RetainerRetry)
 print("Retainer collection and cleanup handoff passed.")

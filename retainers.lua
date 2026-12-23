@@ -56,7 +56,12 @@ end
 function N.RunRetainers(plan)
     S.activity="Retainers"
     N.SampleQuickExplorations()
-    if not N.AtInn() then N.ReturnToInn() end
+    if not N.AtInn() and not N.ReturnToInn(true) then
+        N.Log("Could not return to inn for retainers; retry in 5 min")
+        S.retainerRetryAt=os.time()+C.RetainerRetry
+        S.activity="Idle"
+        return
+    end
     local sawReady = N.RetainersReady() == true
     if not sawReady and not N.BellSessionActive() then
         S.activity="Idle"

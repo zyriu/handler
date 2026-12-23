@@ -19,7 +19,12 @@ function N.RunFishing(slot)
     S.activity="Fishing"
     S.lastFishing=slot
     N.stats.fishingAttempts=N.stats.fishingAttempts+1
-    N.ReturnToInn()
+    if not N.ReturnToInn(true) then
+        N.stats.fishingMissed=N.stats.fishingMissed+1
+        N.Log("Could not return to inn for ocean fishing")
+        S.activity="Idle"
+        return
+    end
     if os.time()>=slot+C.FishingLatest then
         N.stats.fishingMissed=N.stats.fishingMissed+1
         N.Log("Missed AutoHook registration window")
@@ -58,10 +63,10 @@ function N.RunFishing(slot)
     end
     N.SetAutoHookOcean(false)
     IPC.AutoHook.SetPluginState(false)
-    N.ReturnToInn()
+    local returnedToInn = N.ReturnToInn(true)
     if boarded then
         N.stats.fishingReturned=N.stats.fishingReturned+1
-        N.Log("Fishing finished; returned to inn")
+        N.Log(returnedToInn and "Fishing finished; returned to inn" or "Fishing finished; inn return incomplete")
     else
         N.stats.fishingMissed=N.stats.fishingMissed+1
         N.Log("Fishing ended without observed boarding")

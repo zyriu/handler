@@ -1,7 +1,7 @@
 --[=====[
 [[SND Metadata]]
 author: Handler
-version: 0.3.6
+version: 0.3.7
 description: Modular ocean fishing, GATEs, retainers, inventory cleanup and HoH scheduler
 plugin_dependencies: []
 dependencies: []
@@ -138,6 +138,8 @@ Handler.CFG = {
         Intuition = { 0.15, 0.55 },
     },
     InnTravelBudget = 45,
+    InnTravelRetries = 3,
+    InnTravelAttemptTimeout = 100,
     SafetyBuffer = 10,
     PollInterval = 1,
     QuietHoH = true,
@@ -167,7 +169,7 @@ Handler.CFG = {
     GMAlertKillGame = false,
     GMScanInterval = 0.5,
 }
-Handler.VERSION = "0.3.6"
+Handler.VERSION = "0.3.7"
 
 function Handler.ReadSessionToggle(key, fallback)
     local ok, value = pcall(function() return Config.GetBool(key, fallback) end)
@@ -474,10 +476,10 @@ function N.RetainersReady()
     return IPC.AutoRetainer.AreAnyRetainersAvailableForCurrentChara()
 end
 function N.ARBusy()
-    return N.plugins.autoretainer and IPC.AutoRetainer.IsBusy()
+    return N.plugins and N.plugins.autoretainer and IPC.AutoRetainer.IsBusy() or false
 end
 function N.TravelBusy()
-    return N.plugins.lifestream and IPC.Lifestream.IsBusy()
+    return N.plugins and N.plugins.lifestream and IPC.Lifestream.IsBusy() or false
 end
 function N.BellOpen() return Addons.GetAddon("RetainerList").Ready end
 function N.BellOccupied() return Svc.Condition[N.ConditionFlag.OccupiedSummoningBell] end
@@ -528,48 +530,142 @@ function N.AtGoldSaucer()
     local t = N.Territory()
     return t == N.GOLD_SAUCER or t == N.CHOCOBO_SQUARE
 end
-function N.ReturnToInn()
-    if N.AtInn() then N.WaitUntil(N.Free,60,"Inn availability"); return end
-    N.WaitUntil(N.Free,60,"Ready to travel")
+local function AbortLifestream()
+    pcall(function()
+        if IPC and IPC.Lifestream and IPC.Lifestream.Abort then
+            IPC.Lifestream.Abort()
+        end
+    end)
+    pcall(function()
+        if IPC and IPC.vnavmesh and IPC.vnavmesh.Stop then
+            IPC.vnavmesh.Stop()
+        end
+    end)
+end
+
+local function CloseStrayInnDialogs()
+    pcall(function()
+        if not Addons or not Addons.GetAddon then return end
+        for _, name in ipairs({ "SelectString", "SelectYesno" }) do
+            local a = Addons.GetAddon(name)
+            if a and a.Ready then
+                yield("/callback " .. name .. " true -1")
+            end
+        end
+    end)
+end
+
+function N.ReturnToInn(optional)
+    if N.AtInn() then
+        if N.WaitFor(N.Free, 60) then return true end
+        if optional then return false end
+        error("[Handler] Timeout: Inn availability")
+    end
+    if not N.WaitFor(N.Free, 60) then
+        if optional then return false end
+        error("[Handler] Timeout: Ready to travel")
+    end
     N.Log("Returning to inn")
     local startTerritory = N.Territory()
-    local fallbackTerritory, stableTicks = nil, 0
-    IPC.Lifestream.EnqueueInnShortcut(nil)
-    N.Sleep(2)
-    N.WaitUntil(function()
-        if IPC.Lifestream.IsBusy() or not N.Free() then
-            fallbackTerritory, stableTicks = nil, 0
-            return false
+    local attempts = math.max(1, tonumber(C.InnTravelRetries) or 3)
+    local attemptTimeout = math.max(30, tonumber(C.InnTravelAttemptTimeout) or 100)
+    local idleRetryTicks = 8
+    local arrived = false
+
+    for attempt = 1, attempts do
+        if attempt > 1 then
+            N.Log("Retrying return to inn (attempt " .. tostring(attempt) .. "/" .. tostring(attempts)
+                .. ", territory " .. tostring(N.Territory()) .. ")")
+            if IPC.Lifestream.IsBusy() then
+                AbortLifestream()
+                N.WaitFor(function() return not IPC.Lifestream.IsBusy() end, 10)
+            end
+            if not N.Free() then
+                CloseStrayInnDialogs()
+                N.WaitFor(N.Free, 15)
+            end
+            N.Sleep(2)
+        elseif IPC.Lifestream.IsBusy() then
+            AbortLifestream()
+            N.WaitFor(function() return not IPC.Lifestream.IsBusy() end, 10)
         end
-        if N.AtInn() then return true end
-        local t = N.Territory()
-        if S.innTerritory == nil and N.IsInnTerritory(t) == nil and t and t ~= 0 and t ~= startTerritory then
-            if t == fallbackTerritory then
-                stableTicks = stableTicks + 1
+
+        if N.AtInn() and N.Free() and not IPC.Lifestream.IsBusy() then
+            arrived = true
+            break
+        end
+
+        local fallbackTerritory, stableTicks, idleTicks = nil, 0, 0
+        IPC.Lifestream.EnqueueInnShortcut(nil)
+        N.Sleep(2)
+        local deadline = os.time() + attemptTimeout
+        repeat
+            if S.stopping or S.gmTriggered then
+                AbortLifestream()
+                return false
+            end
+            local busy = IPC.Lifestream.IsBusy()
+            if busy or not N.Free() then
+                fallbackTerritory, stableTicks, idleTicks = nil, 0, 0
+            elseif N.AtInn() then
+                arrived = true
+                break
             else
-                fallbackTerritory, stableTicks = t, 1
+                local t = N.Territory()
+                if S.innTerritory == nil and N.IsInnTerritory(t) == nil and t and t ~= 0 and t ~= startTerritory then
+                    idleTicks = 0
+                    if t == fallbackTerritory then
+                        stableTicks = stableTicks + 1
+                    else
+                        fallbackTerritory, stableTicks = t, 1
+                    end
+                    if stableTicks >= INN_FALLBACK_STABLE_TICKS then
+                        S.innTerritory = t
+                        arrived = true
+                        break
+                    end
+                else
+                    fallbackTerritory, stableTicks = nil, 0
+                    idleTicks = idleTicks + 1
+                    if idleTicks >= idleRetryTicks then
+                        N.LogOnly("Lifestream idle outside inn (territory " .. tostring(t) .. "); retrying")
+                        break
+                    end
+                end
             end
-            if stableTicks >= INN_FALLBACK_STABLE_TICKS then
-                S.innTerritory = t
-                return true
-            end
-        else
-            fallbackTerritory, stableTicks = nil, 0
+            N.Sleep(1)
+        until os.time() >= deadline
+
+        if arrived then break end
+        if IPC.Lifestream.IsBusy() then
+            N.LogOnly("Lifestream inn travel timed out while busy (territory " .. tostring(N.Territory()) .. "); aborting attempt")
+            AbortLifestream()
         end
-        return false
-    end,300,"Return to inn")
+    end
+
+    if not arrived then
+        AbortLifestream()
+        N.Log("Return to inn did not complete after " .. tostring(attempts) .. " attempts (territory "
+            .. tostring(N.Territory()) .. ", busy=" .. tostring(N.TravelBusy()) .. ", free=" .. tostring(N.Free()) .. ")")
+        if optional then return false end
+        error("[Handler] Timeout: Return to inn")
+    end
     N.Sleep(1)
+    return true
 end
-function N.GoToGoldSaucer()
-    if N.AtGoldSaucer() then return end
-    N.WaitUntil(N.Free,60,"Ready to teleport")
+function N.GoToGoldSaucer(optional)
+    if N.AtGoldSaucer() then return true end
+    if not N.WaitFor(N.Free, 60) then
+        if optional then return false end
+        error("[Handler] Timeout: Ready to teleport")
+    end
     N.Log("Teleporting to Gold Saucer")
     local arrived = false
     for attempt = 1, 3 do
         if attempt > 1 then
             N.LogOnly("Retrying Gold Saucer teleport (attempt " .. tostring(attempt) .. ")")
             N.Sleep(2)
-            N.WaitUntil(N.Free,30,"Ready to retry teleport")
+            N.WaitFor(N.Free, 30)
         end
         if N.AtGoldSaucer() and N.Free() then arrived = true; break end
         Actions.Teleport(62)
@@ -588,9 +684,13 @@ function N.GoToGoldSaucer()
         if not arrived and N.AtGoldSaucer() and N.Free() then arrived = true end
         if arrived then break end
     end
-    assert(arrived, "[Handler] Timeout: Gold Saucer teleport")
+    if not arrived then
+        if optional then return false end
+        error("[Handler] Timeout: Gold Saucer teleport")
+    end
     N.Sleep(2)
     N.Log("Arrived in Gold Saucer")
+    return true
 end
 end)()
 
@@ -946,6 +1046,11 @@ function N.EmergencyStopPlugins()
             if IPC and IPC.AutoHook and IPC.AutoHook.SetPluginState then
                 IPC.AutoHook.SetPluginState(false)
             end
+        end
+    end)
+    pcall(function()
+        if IPC and IPC.Lifestream and IPC.Lifestream.IsBusy and IPC.Lifestream.IsBusy() and IPC.Lifestream.Abort then
+            IPC.Lifestream.Abort()
         end
     end)
     pcall(function()
@@ -2540,7 +2645,12 @@ end
 function N.RunRetainers(plan)
     S.activity="Retainers"
     N.SampleQuickExplorations()
-    if not N.AtInn() then N.ReturnToInn() end
+    if not N.AtInn() and not N.ReturnToInn(true) then
+        N.Log("Could not return to inn for retainers; retry in 5 min")
+        S.retainerRetryAt=os.time()+C.RetainerRetry
+        S.activity="Idle"
+        return
+    end
     local sawReady = N.RetainersReady() == true
     if not sawReady and not N.BellSessionActive() then
         S.activity="Idle"
@@ -2636,7 +2746,12 @@ function N.RunFishing(slot)
     S.activity="Fishing"
     S.lastFishing=slot
     N.stats.fishingAttempts=N.stats.fishingAttempts+1
-    N.ReturnToInn()
+    if not N.ReturnToInn(true) then
+        N.stats.fishingMissed=N.stats.fishingMissed+1
+        N.Log("Could not return to inn for ocean fishing")
+        S.activity="Idle"
+        return
+    end
     if os.time()>=slot+C.FishingLatest then
         N.stats.fishingMissed=N.stats.fishingMissed+1
         N.Log("Missed AutoHook registration window")
@@ -2675,10 +2790,10 @@ function N.RunFishing(slot)
     end
     N.SetAutoHookOcean(false)
     IPC.AutoHook.SetPluginState(false)
-    N.ReturnToInn()
+    local returnedToInn = N.ReturnToInn(true)
     if boarded then
         N.stats.fishingReturned=N.stats.fishingReturned+1
-        N.Log("Fishing finished; returned to inn")
+        N.Log(returnedToInn and "Fishing finished; returned to inn" or "Fishing finished; inn return incomplete")
     else
         N.stats.fishingMissed=N.stats.fishingMissed+1
         N.Log("Fishing ended without observed boarding")
@@ -2896,7 +3011,13 @@ function N.RunGate(plan)
     end
     N.Log("Saucy between-GATE mode set to Idle")
     N.Log("GATE: "..name.." at "..N.FormatTime(slot))
-    N.GoToGoldSaucer()
+    if not N.GoToGoldSaucer(true) then
+        N.RestoreSaucySettings()
+        s.gateMissed=s.gateMissed+1
+        N.Log("Could not reach Gold Saucer for GATE")
+        S.activity="Idle"
+        return
+    end
     local entryDeadline=slot+N.GateEntryDuration(name)-30
     if os.time()>=entryDeadline then
         N.RestoreSaucySettings()

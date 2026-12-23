@@ -267,6 +267,52 @@ do
     assert(step == 8 and hFallback.state.innTerritory == 9999 and hFallback.AtInn())
 end
 
+-- ReturnToInn retries dropped/stuck Lifestream tasks and returns false cleanly in optional mode.
+do
+    local territoryUses = { [613] = 1, [129] = 0, [177] = 2 }
+    local now = 1000
+    local hRetry, _, _, ipcRetry, _, envRetry = session(choices(0, 1), both, now, nil, 613, territoryUses)
+    hRetry.CFG.InnTravelRetries = 3
+    hRetry.CFG.InnTravelAttemptTimeout = 30
+    local enqueued, aborts, busy = 0, 0, false
+    ipcRetry.Lifestream = {
+        IsBusy = function() return busy end,
+        Abort = function() aborts = aborts + 1; busy = false end,
+        EnqueueInnShortcut = function()
+            enqueued = enqueued + 1
+            if enqueued == 1 then
+                -- Attempt 1 drops immediately in city (not inn), becoming idle.
+                envRetry.Svc.ClientState.TerritoryType = 129
+                busy = false
+            elseif enqueued == 2 then
+                -- Attempt 2 hangs busy until attemptTimeout, forcing Abort + retry.
+                busy = true
+            else
+                -- Attempt 3 succeeds and enters Mizzenmast Inn.
+                envRetry.Svc.ClientState.TerritoryType = 177
+                busy = false
+            end
+        end,
+    }
+    hRetry.Sleep = function(seconds)
+        now = now + seconds
+        envRetry.os.time = function() return now end
+    end
+    assert(hRetry.ReturnToInn(true) == true)
+    assert(enqueued == 3 and aborts >= 1 and hRetry.AtInn() and hRetry.state.innTerritory == 177)
+
+    -- Exhausted retries return false in optional mode instead of crashing Handler.
+    envRetry.Svc.ClientState.TerritoryType = 613
+    enqueued, aborts, busy = 0, 0, false
+    ipcRetry.Lifestream.EnqueueInnShortcut = function()
+        enqueued = enqueued + 1
+        busy = false
+    end
+    assert(hRetry.ReturnToInn(true) == false and enqueued == 3)
+    local ok, err = pcall(hRetry.ReturnToInn)
+    assert(not ok and tostring(err):find("Timeout: Return to inn", 1, true))
+end
+
 -- Exercise filling a timed gap, using a conservative departure when HoH changes territory.
 h.CFG.EnableHoH, h.CFG.EnableGates, h.CFG.EnableBreaks = true, true, true
 h.NextGate = function() return { ReadyAt = 1000, ReserveAt = 970 } end

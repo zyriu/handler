@@ -243,6 +243,11 @@ function N.EmergencyStopPlugins()
         end
     end)
     pcall(function()
+        if IPC and IPC.Lifestream and IPC.Lifestream.IsBusy and IPC.Lifestream.IsBusy() and IPC.Lifestream.Abort then
+            IPC.Lifestream.Abort()
+        end
+    end)
+    pcall(function()
         if IPC and IPC.vnavmesh and IPC.vnavmesh.Stop then
             IPC.vnavmesh.Stop()
         end

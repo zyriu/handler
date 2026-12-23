@@ -45,6 +45,8 @@ Handler.CFG = {
         Intuition = { 0.15, 0.55 },
     },
     InnTravelBudget = 45,
+    InnTravelRetries = 3,
+    InnTravelAttemptTimeout = 100,
     SafetyBuffer = 10,
     PollInterval = 1,
     QuietHoH = true,
@@ -74,7 +76,7 @@ Handler.CFG = {
     GMAlertKillGame = false,
     GMScanInterval = 0.5,
 }
-Handler.VERSION = "0.3.6"
+Handler.VERSION = "0.3.7"
 
 function Handler.ReadSessionToggle(key, fallback)
     local ok, value = pcall(function() return Config.GetBool(key, fallback) end)

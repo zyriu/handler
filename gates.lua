@@ -203,7 +203,13 @@ function N.RunGate(plan)
     end
     N.Log("Saucy between-GATE mode set to Idle")
     N.Log("GATE: "..name.." at "..N.FormatTime(slot))
-    N.GoToGoldSaucer()
+    if not N.GoToGoldSaucer(true) then
+        N.RestoreSaucySettings()
+        s.gateMissed=s.gateMissed+1
+        N.Log("Could not reach Gold Saucer for GATE")
+        S.activity="Idle"
+        return
+    end
     local entryDeadline=slot+N.GateEntryDuration(name)-30
     if os.time()>=entryDeadline then
         N.RestoreSaucySettings()
