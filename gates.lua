@@ -53,6 +53,27 @@ function N.NextGate(now)
     end
 end
 
+-- True when GATEs are enabled and an upcoming (or just-started) unsupported GATE
+-- (e.g. SliceIsRight, Cliffhanger, LeapOfFaith) precedes the next supported GATE.
+function N.HasSkippedGateWindow(now)
+    if not C.EnableGates then return false end
+    local slot = math.floor(now / 1200) * 1200
+    local travel = N.AtGoldSaucer() and 0 or C.SaucerTravel
+    for i = 0, 12 do
+        local candidate = slot + i * 1200
+        if candidate > S.lastGate then
+            local name = N.PredictGate(candidate)
+            if N.SupportedGate(name) then
+                local plan = N.MakeGatePlan(now, candidate, name, travel)
+                if plan then return false end
+            elseif candidate >= now - 60 then
+                return true
+            end
+        end
+    end
+    return false
+end
+
 function N.LogGatePlan(plan)
     local key=plan and (plan.Name..":"..plan.Slot) or "None"
     if key==S.previousGatePlan then return end

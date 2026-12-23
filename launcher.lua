@@ -1,7 +1,7 @@
 --[=====[
 [[SND Metadata]]
 author: Handler
-version: 0.3.5
+version: 0.3.6
 description: Modular ocean fishing, GATEs, retainers, inventory cleanup and HoH scheduler
 plugin_dependencies: []
 dependencies: []
@@ -36,12 +36,27 @@ configs:
     max: 9
   EnableBreaks:
     section: Session
-    description: Take breaks between activities.
+    description: Take human-like breaks between activities (~15 min, timed around GATEs and fishing).
     type: bool
     default: true
   EnableInventoryCleanup:
     section: Session
     description: Run the local "Clean Inventory" SND macro after collecting retainers.
+    type: bool
+    default: false
+  EnableGMAlert:
+    section: Safety
+    description: Monitor for nearby GMs, GM chat messages, and Mordion Gaol.
+    type: bool
+    default: true
+  GMAlertStopRun:
+    section: Safety
+    description: Stop Handler and active automation plugins immediately on GM detection.
+    type: bool
+    default: true
+  GMAlertKillGame:
+    section: Safety
+    description: Hard-close FFXIV via /xlkill on GM detection (last resort).
     type: bool
     default: false
   EnableHoardAchievements:

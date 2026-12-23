@@ -3,11 +3,16 @@ local N = assert(Handler, "Load config.lua first")
 local C = N.CFG
 N.state = { activity = "Idle", started = false, stopping = false, lastFishing = -1,
     lastGate = -1, retainerRetryAt = 0, previousGatePlan = nil, saucySaved = nil,
-    ownsGate = false, ownsAR = false, ownsBellPath = false, ownsCleanup = false, muted = false }
+    ownsGate = false, ownsAR = false, ownsBellPath = false, ownsCleanup = false, muted = false,
+    gmTriggered = false, gmEvent = nil }
 local S = N.state
 N.RUBY_SEA, N.GOLD_SAUCER, N.CHOCOBO_SQUARE = 613, 144, 388
 
-function N.Sleep(seconds) yield("/wait " .. tostring(seconds)) end
+function N.Sleep(seconds)
+    if N.CheckGM then N.CheckGM() end
+    yield("/wait " .. tostring(seconds))
+    if N.CheckGM then N.CheckGM() end
+end
 function N.Log(message)
     message = "[Handler] " .. tostring(message)
     Dalamud.Log(message)

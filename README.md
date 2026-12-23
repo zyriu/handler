@@ -49,8 +49,9 @@ Lower-ranked HoH attempts and retainer visits must fit before higher-ranked even
 | `config.lua` | Fallback settings, travel times, macro names, and duration estimates |
 | `core.lua` | Shared helpers, plugin interfaces, navigation, sound |
 | `stats.lua` | Activity counters, Quick Exploration count, session report |
+| `gm.lua` | Anti-GM watcher (nearby GM scan, GM chat, Mordion Gaol), alerts, emergency stop |
 | `achievements.lua` | Modular achievement progress reader, Hoard/Tank goal tracking, job selector |
-| `breaks.lua` | Break intervals, durations, and resumption after interruptions |
+| `breaks.lua` | Human-like break intervals, durations, skipped-GATE scheduling, and resumption |
 | `cleanup.lua` | Post-retainer handoff to the local `Clean Inventory` SND macro |
 | `retainers.lua` | Bell and AutoRetainer handoff |
 | `fishing.lua` | Ocean-fishing scheduling and AutoHook handoff |
@@ -75,6 +76,29 @@ Under **Session**, `EnableInventoryCleanup` (off by default) triggers your local
 - If a higher-priority GATE or ocean fishing departure approaches, or if you stop Handler, Handler sends `/snd stop "Clean Inventory"` and waits for any active desynthesis animation to clear before moving on.
 - To change the target macro name (`InventoryCleanupMacro`) or handoff timeouts, edit `config.lua` and rebuild `Handler.lua` with `python3 build.py`.
 
+## Breaks
+
+Under **Session**, `EnableBreaks` (on by default) schedules longer, human-like breaks between activities without causing missed GATEs or ocean fishing voyages:
+
+- **Intervals & durations**: By default, breaks become due after ~55–135 minutes of active time and last ~6–24 minutes (weighted around ~12–18 minutes). Configure `BreakIntervals`, `BreakDurations`, `BreakSkippedGateThreshold`, `BreakOverdueClampAfter`, and `BreakMinFitDuration` in `config.lua`.
+- **GATE & fishing protection**: Breaks check every enabled timed activity (GATEs and ocean fishing) regardless of priority order and will not start if they would overlap the next departure.
+- **Skipped-GATE windows**: When GATEs are enabled and an unsupported GATE (such as Slice Is Right, Cliffhanger, or Leap of Faith) creates a ~35-minute gap while a break is approaching (65%+ into the active interval), Handler opportunistically takes a clean break during that window.
+
+## Anti-GM alerts
+
+Under **Safety**, Handler includes an anti-GM watcher modeled after `AutoFateGrind` / `AutoHuntGrinder`'s `GmAlertWatcher`:
+
+- **Detection**:
+  - Scans nearby player characters in `Svc.Objects` for GM `OnlineStatus` IDs (`1`–`3`), throttled by `GMScanInterval` (default `0.5s`).
+  - Watches `OnChatMessage` for GM chat channels (`XivChatType` `80`–`94`: `GmTell`, `GmSay`, `GmShout`, `GmYell`, `GmParty`, `GmFreeCompany`, `GmLinkshell1`–`8`, `GmNoviceNetwork`).
+  - Checks for entry into Mordion Gaol (`TerritoryType` `176`).
+- **Reactions**:
+  - `EnableGMAlert` (default on) toggles monitoring.
+  - `GMAlertStopRun` (default on) immediately halts Handler and active automation plugins (Saucy, AutoHook, vnavmesh, HoH, AutoRetainer, and Clean Inventory).
+  - Unmutes game sound, shows a Dalamud toast, prints a red chat alert, flashes the game window icon, and emits a single alert beep + in-game `<se.6>` echo (`GMAlertToast`, `GMAlertChat`, `GMAlertSound`, `GMAlertBeepCount`, `GMAlertBeepDurationMs`, `GMAlertBeepFrequencyHz` in `config.lua`).
+  - `GMAlertCommands` in `config.lua` runs optional slash-prefixed chat commands (such as `"/logout"`).
+  - `GMAlertKillGame` (default off) hard-terminates FFXIV via `/xlkill` as a last resort.
+
 ## Achievement tracking
 
 Select achievement trackers in SND’s **Achievements** settings. Their target tiers and tank gearsets are configurable in `config.lua`. Handler reads *For the Hoard* from the current character’s achievements. Under **Heaven-on-High**, `StopOnAchievement` can stop HoH on *For the Hoard VII* even when the general hoard tracker is off.
@@ -88,7 +112,7 @@ On startup, Handler queries achievement progress via SND 15.16+'s native `Player
 
 Handler includes an editable copy of HeyKupo’s v1.4.5 hoard routine in `hoh.lua`, bundled into `Handler.lua` by `build.py`.
 
-HoH initializes on first use and reuses its setup across entries. Each entry records its result before leaving the floor. Handler checks priorities and breaks after every exit and can immediately choose HoH again. Routine totals appear in the final Handler report. The persistent tally is saved per result, and `RecordSpots` enables detailed floor data collection. Edit `HoHActionDelays` in `config.lua` to tune the pauses before selecting the entry option, choosing a save, confirming entry, and using Intuition. Set `QuietHoH` to `false` for routine progress messages. Edit `Interval()` and `Duration()` in `breaks.lua` to change how often Handler rests between activities and for how long. After editing any module, run `python3 build.py` to update `Handler.lua`.
+HoH initializes on first use and reuses its setup across entries. Each entry records its result before leaving the floor. Handler checks priorities and breaks after every exit and can immediately choose HoH again. Routine totals appear in the final Handler report. The persistent tally is saved per result, and `RecordSpots` enables detailed floor data collection. Edit `HoHActionDelays` in `config.lua` to tune the pauses before selecting the entry option, choosing a save, confirming entry, and using Intuition. Set `QuietHoH` to `false` for routine progress messages. Edit `BreakIntervals` and `BreakDurations` in `config.lua` (or `breaks.lua`) to change how often Handler rests between activities and for how long. After editing any module, run `python3 build.py` to update `Handler.lua`.
 
 ## Limitations
 

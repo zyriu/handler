@@ -7,7 +7,7 @@ function N.ResetStats()
         airForce=0, windBlows=0, fishingAttempts=0, fishingEntered=0,
         fishingReturned=0, fishingMissed=0, quickExplorations=0,
         previousRetainerTasks=nil, retainerCountPartial=false,
-        cleanupRuns=0,
+        cleanupRuns=0, gmAlerts=0,
         breaks=0, breakSeconds=0, reported=false }
 end
 function N.RecordHoHResult(result, died)
@@ -81,6 +81,14 @@ function N.Report()
     }
     if s.cleanupRuns > 0 then
         lines[#lines+1]=string.format("Inventory cleanup runs: %d",s.cleanupRuns)
+    end
+    if (s.gmAlerts or 0) > 0 then
+        local reason = N.state and N.state.gmEvent and N.state.gmEvent.detail or nil
+        if reason then
+            lines[#lines+1]=string.format("GM alerts triggered: %d (%s)",s.gmAlerts,reason)
+        else
+            lines[#lines+1]=string.format("GM alerts triggered: %d",s.gmAlerts)
+        end
     end
     if N.AchievementReportLines then
         for _,line in ipairs(N.AchievementReportLines()) do lines[#lines+1]=line end

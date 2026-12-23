@@ -47,9 +47,34 @@ Handler.CFG = {
     InnTravelBudget = 45,
     SafetyBuffer = 10,
     PollInterval = 1,
-    QuietHoH = true
+    QuietHoH = true,
+    -- Human-like break intervals (active seconds before break) and durations (seconds).
+    BreakIntervals = {
+        { weight = 80, min = 3300, max = 5700 }, -- 55-95 min active
+        { weight = 20, min = 5700, max = 8100 }, -- 95-135 min active
+    },
+    BreakDurations = {
+        { weight = 20, min = 360,  max = 600  }, -- 6-10 min shorter break
+        { weight = 65, min = 720,  max = 1080 }, -- 12-18 min (~15 min) clean break
+        { weight = 15, min = 1080, max = 1440 }, -- 18-24 min longer break
+    },
+    BreakSkippedGateThreshold = 0.65,
+    BreakOverdueClampAfter = 2400,
+    BreakMinFitDuration = 600,
+    -- Anti-GM detection and emergency alert settings (inspired by AutoFateGrind / AutoHuntGrinder).
+    EnableGMAlert = true,
+    GMAlertStopRun = true,
+    GMAlertToast = true,
+    GMAlertChat = true,
+    GMAlertSound = true,
+    GMAlertBeepCount = 1,
+    GMAlertBeepDurationMs = 200,
+    GMAlertBeepFrequencyHz = 1000,
+    GMAlertCommands = {},
+    GMAlertKillGame = false,
+    GMScanInterval = 0.5,
 }
-Handler.VERSION = "0.3.5"
+Handler.VERSION = "0.3.6"
 
 function Handler.ReadSessionToggle(key, fallback)
     local ok, value = pcall(function() return Config.GetBool(key, fallback) end)

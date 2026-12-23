@@ -1,7 +1,7 @@
 --[=====[
 [[SND Metadata]]
 author: Handler
-version: 0.3.5
+version: 0.3.6
 description: Modular ocean fishing, GATEs, retainers, inventory cleanup and HoH scheduler
 plugin_dependencies: []
 dependencies: []
@@ -36,12 +36,27 @@ configs:
     max: 9
   EnableBreaks:
     section: Session
-    description: Take breaks between activities.
+    description: Take human-like breaks between activities (~15 min, timed around GATEs and fishing).
     type: bool
     default: true
   EnableInventoryCleanup:
     section: Session
     description: Run the local "Clean Inventory" SND macro after collecting retainers.
+    type: bool
+    default: false
+  EnableGMAlert:
+    section: Safety
+    description: Monitor for nearby GMs, GM chat messages, and Mordion Gaol.
+    type: bool
+    default: true
+  GMAlertStopRun:
+    section: Safety
+    description: Stop Handler and active automation plugins immediately on GM detection.
+    type: bool
+    default: true
+  GMAlertKillGame:
+    section: Safety
+    description: Hard-close FFXIV via /xlkill on GM detection (last resort).
     type: bool
     default: false
   EnableHoardAchievements:
@@ -125,9 +140,34 @@ Handler.CFG = {
     InnTravelBudget = 45,
     SafetyBuffer = 10,
     PollInterval = 1,
-    QuietHoH = true
+    QuietHoH = true,
+    -- Human-like break intervals (active seconds before break) and durations (seconds).
+    BreakIntervals = {
+        { weight = 80, min = 3300, max = 5700 }, -- 55-95 min active
+        { weight = 20, min = 5700, max = 8100 }, -- 95-135 min active
+    },
+    BreakDurations = {
+        { weight = 20, min = 360,  max = 600  }, -- 6-10 min shorter break
+        { weight = 65, min = 720,  max = 1080 }, -- 12-18 min (~15 min) clean break
+        { weight = 15, min = 1080, max = 1440 }, -- 18-24 min longer break
+    },
+    BreakSkippedGateThreshold = 0.65,
+    BreakOverdueClampAfter = 2400,
+    BreakMinFitDuration = 600,
+    -- Anti-GM detection and emergency alert settings (inspired by AutoFateGrind / AutoHuntGrinder).
+    EnableGMAlert = true,
+    GMAlertStopRun = true,
+    GMAlertToast = true,
+    GMAlertChat = true,
+    GMAlertSound = true,
+    GMAlertBeepCount = 1,
+    GMAlertBeepDurationMs = 200,
+    GMAlertBeepFrequencyHz = 1000,
+    GMAlertCommands = {},
+    GMAlertKillGame = false,
+    GMScanInterval = 0.5,
 }
-Handler.VERSION = "0.3.5"
+Handler.VERSION = "0.3.6"
 
 function Handler.ReadSessionToggle(key, fallback)
     local ok, value = pcall(function() return Config.GetBool(key, fallback) end)
@@ -152,11 +192,16 @@ local N = assert(Handler, "Load config.lua first")
 local C = N.CFG
 N.state = { activity = "Idle", started = false, stopping = false, lastFishing = -1,
     lastGate = -1, retainerRetryAt = 0, previousGatePlan = nil, saucySaved = nil,
-    ownsGate = false, ownsAR = false, ownsBellPath = false, ownsCleanup = false, muted = false }
+    ownsGate = false, ownsAR = false, ownsBellPath = false, ownsCleanup = false, muted = false,
+    gmTriggered = false, gmEvent = nil }
 local S = N.state
 N.RUBY_SEA, N.GOLD_SAUCER, N.CHOCOBO_SQUARE = 613, 144, 388
 
-function N.Sleep(seconds) yield("/wait " .. tostring(seconds)) end
+function N.Sleep(seconds)
+    if N.CheckGM then N.CheckGM() end
+    yield("/wait " .. tostring(seconds))
+    if N.CheckGM then N.CheckGM() end
+end
 function N.Log(message)
     message = "[Handler] " .. tostring(message)
     Dalamud.Log(message)
@@ -562,7 +607,7 @@ function N.ResetStats()
         airForce=0, windBlows=0, fishingAttempts=0, fishingEntered=0,
         fishingReturned=0, fishingMissed=0, quickExplorations=0,
         previousRetainerTasks=nil, retainerCountPartial=false,
-        cleanupRuns=0,
+        cleanupRuns=0, gmAlerts=0,
         breaks=0, breakSeconds=0, reported=false }
 end
 function N.RecordHoHResult(result, died)
@@ -637,6 +682,14 @@ function N.Report()
     if s.cleanupRuns > 0 then
         lines[#lines+1]=string.format("Inventory cleanup runs: %d",s.cleanupRuns)
     end
+    if (s.gmAlerts or 0) > 0 then
+        local reason = N.state and N.state.gmEvent and N.state.gmEvent.detail or nil
+        if reason then
+            lines[#lines+1]=string.format("GM alerts triggered: %d (%s)",s.gmAlerts,reason)
+        else
+            lines[#lines+1]=string.format("GM alerts triggered: %d",s.gmAlerts)
+        end
+    end
     if N.AchievementReportLines then
         for _,line in ipairs(N.AchievementReportLines()) do lines[#lines+1]=line end
     end
@@ -644,6 +697,441 @@ function N.Report()
     for _,line in ipairs(lines) do pcall(N.LogOnly,line) end
     -- Direct chat printing avoids reliance on yields during OnStop.
     for _,line in ipairs(lines) do pcall(function() Svc.Chat:Print("[Handler] "..line) end) end
+end
+end)()
+
+-- ============================================================
+-- Module: gm.lua
+-- ============================================================
+;(function()
+-- Anti-GM detection, emergency plugin stop, and user alert notifications.
+-- Modeled after AutoFateGrind / AutoHuntGrinder's GmAlertWatcher (nearby OnlineStatus 1..3),
+-- extended with GM chat channel detection (XivChatType 80..94) and Mordion Gaol (territory 176).
+local N = assert(Handler, "Load core.lua first")
+local C = N.CFG
+local S = N.state
+
+local GM_STATUS_MIN = 1
+local GM_STATUS_MAX = 3
+local GM_CHAT_MIN = 80 -- XivChatType.GmTell
+local GM_CHAT_MAX = 94 -- XivChatType.GmNoviceNetwork
+local MORDION_GAOL = 176
+local CHAT_ALERT_COOLDOWN = 5
+
+N.MORDION_GAOL = MORDION_GAOL
+N.GM_ABORT = "__HANDLER_GM_ABORT__"
+
+function N.IsGMAbort(err)
+    return err == N.GM_ABORT or (type(err) == "string" and err:find(N.GM_ABORT, 1, true) ~= nil)
+end
+
+local G = {
+    fired = false,
+    pendingBeep = false,
+    lastScanAt = -1,
+    lastChatAlertAt = -1,
+    lastEvent = nil,
+}
+N.gmState = G
+
+function N.ResetGM()
+    G.fired = false
+    G.pendingBeep = false
+    G.lastScanAt = -1
+    G.lastChatAlertAt = -1
+    G.lastEvent = nil
+    S.gmTriggered = false
+    S.gmEvent = nil
+end
+
+local function Clock()
+    if N.GMClock then return N.GMClock() end
+    local ok, t = pcall(os.clock)
+    if ok and type(t) == "number" then return t end
+    return os.time()
+end
+
+local function AnyGMActionEnabled()
+    if not C.EnableGMAlert then return false end
+    if C.GMAlertStopRun or C.GMAlertToast or C.GMAlertChat or C.GMAlertSound or C.GMAlertKillGame then
+        return true
+    end
+    return type(C.GMAlertCommands) == "table" and #C.GMAlertCommands > 0
+end
+
+local function IsPlayerObject(obj)
+    local ok, kind = pcall(function() return obj.ObjectKind end)
+    if not ok or kind == nil then return false end
+    local n = tonumber(kind)
+    if n ~= nil then return n == 1 end
+    local s = nil
+    if (type(kind) == "userdata" or type(kind) == "table") and kind.ToString then
+        local sok, str = pcall(function() return tostring(kind:ToString()) end)
+        if sok and str then s = str end
+    end
+    s = s or tostring(kind)
+    return s == "Pc" or s:match("^Pc:") ~= nil or s:match(":%s*1%s*$") ~= nil
+end
+
+local function ReadOnlineStatusId(obj)
+    local ok, status = pcall(function() return obj.OnlineStatus end)
+    if not ok or status == nil then return nil end
+    local n = tonumber(status)
+    if n ~= nil then return n end
+    local rok, rowId = pcall(function() return status.RowId end)
+    if rok and rowId ~= nil then return tonumber(rowId) end
+    local iok, id = pcall(function() return status.Id end)
+    if iok and id ~= nil then return tonumber(id) end
+    return nil
+end
+
+local function ReadEntityKey(obj)
+    local ok, id = pcall(function() return obj.EntityId end)
+    if ok and id ~= nil then return "e:" .. tostring(id) end
+    local gok, gid = pcall(function() return obj.GameObjectId end)
+    if gok and gid ~= nil then return "g:" .. tostring(gid) end
+    return nil
+end
+
+local function ReadObjectName(obj)
+    local ok, name = pcall(function()
+        local n = obj.Name
+        if n == nil then return nil end
+        if (type(n) == "userdata" or type(n) == "table") and n.TextValue ~= nil then
+            return tostring(n.TextValue)
+        end
+        return tostring(n)
+    end)
+    if ok and name and name ~= "" then return name end
+    return "Unknown"
+end
+
+local function ParseChatType(chatType)
+    if chatType == nil then return nil, nil end
+    local n = tonumber(chatType)
+    local s = nil
+    if (type(chatType) == "userdata" or type(chatType) == "table") and chatType.ToString then
+        local ok, str = pcall(function() return tostring(chatType:ToString()) end)
+        if ok and str then s = str end
+    end
+    s = s or tostring(chatType)
+    if n == nil then
+        n = tonumber(s:match(":%s*(%d+)%s*$"))
+    end
+    return n, s
+end
+
+local function IsGMChatType(chatType)
+    local n, s = ParseChatType(chatType)
+    if n ~= nil and n >= GM_CHAT_MIN and n <= GM_CHAT_MAX then
+        return true, s or tostring(n)
+    end
+    if type(s) == "string" and s:match("^Gm%u") then
+        return true, s
+    end
+    return false, s
+end
+
+function N.ExecuteChatCommand(cmd)
+    if type(cmd) ~= "string" then return false end
+    cmd = cmd:gsub("[%c]+", " "):match("^%s*(.-)%s*$")
+    if cmd == "" or cmd:sub(1, 1) ~= "/" or #cmd > 500 then return false end
+
+    -- Try Dalamud's command manager first (handles plugin commands like /autoretainer d, /xlkill).
+    if Svc and Svc.Commands and Svc.Commands.ProcessCommand then
+        local ok, handled = pcall(function() return Svc.Commands:ProcessCommand(cmd) end)
+        if ok and handled == true then return true end
+    end
+
+    -- Fall back to ECommons.Automation.Chat.ExecuteCommand for native game commands (/logout, /echo).
+    -- Scan all loaded assemblies so a stale/unloaded plugin's ECommons copy cannot block execution.
+    if luanet and luanet.import_type then
+        local ok, executed = pcall(function()
+            local AppDomain = luanet.import_type("System.AppDomain")
+            local Array = luanet.import_type("System.Array")
+            local objType = N.FindType and N.FindType("System.Object", true)
+            if not AppDomain or not Array or not objType then return false end
+            local assemblies = AppDomain.CurrentDomain:GetAssemblies()
+            for i = assemblies.Length - 1, 0, -1 do
+                local chatType = assemblies[i]:GetType("ECommons.Automation.Chat")
+                if chatType ~= nil then
+                    local method = chatType:GetMethod("ExecuteCommand")
+                    if method ~= nil then
+                        local args = Array.CreateInstance(objType, 1)
+                        args:SetValue(cmd, 0)
+                        local invoked = pcall(function() method:Invoke(nil, args) end)
+                        if invoked then return true end
+                    end
+                end
+            end
+            return false
+        end)
+        if ok and executed == true then return true end
+    end
+
+    return false
+end
+
+function N.FindNearbyGM()
+    if not Svc or not Svc.Objects then return nil end
+    local ok, lp = pcall(function() return Svc.Objects.LocalPlayer end)
+    if not ok or lp == nil then
+        lp = nil
+        return nil
+    end
+    local lpKey = ReadEntityKey(lp)
+    local found = nil
+    pcall(function()
+        for obj in luanet.each(Svc.Objects) do
+            if obj ~= nil and obj ~= lp and IsPlayerObject(obj) then
+                local key = ReadEntityKey(obj)
+                if not (lpKey and key and key == lpKey) then
+                    local statusId = ReadOnlineStatusId(obj)
+                    if statusId and statusId >= GM_STATUS_MIN and statusId <= GM_STATUS_MAX then
+                        local name = ReadObjectName(obj)
+                        local label = name:match("^[Gg][Mm]%s") and name or ("GM " .. name)
+                        found = {
+                            kind = "nearby",
+                            name = name,
+                            statusId = statusId,
+                            toast = label .. " is nearby!",
+                            detail = string.format("%s is nearby (OnlineStatus %d)!", label, statusId),
+                        }
+                        break
+                    end
+                end
+            end
+        end
+    end)
+    lp = nil
+    -- Release Dalamud game-object userdata on the main thread (mirrors hoh.lua).
+    collectgarbage("collect")
+    collectgarbage("collect")
+    return found
+end
+
+function N.InMordionGaol()
+    local ok, terr = pcall(N.Territory)
+    return ok and tonumber(terr) == MORDION_GAOL
+end
+
+local function PlayBeeps(count, freqHz, durationMs)
+    local n = math.max(1, math.min(3, math.floor(tonumber(count) or 1)))
+    local freq = math.max(37, math.min(32767, math.floor(tonumber(freqHz) or 1000)))
+    local dur = math.max(1, math.min(300, math.floor(tonumber(durationMs) or 200)))
+    local maxBeeps = math.max(1, math.floor(600 / dur))
+    if n > maxBeeps then n = maxBeeps end
+    if not (luanet and luanet.import_type) then return false end
+    local ok, Console = pcall(luanet.import_type, "System.Console")
+    if not ok or not Console then return false end
+    for _ = 1, n do
+        local beepOk = pcall(function() Console.Beep(freq, dur) end)
+        if not beepOk then return false end
+    end
+    return true
+end
+
+function N.EmergencyStopPlugins()
+    -- Stop every automation plugin unconditionally on GM detection.
+    pcall(function()
+        if N.GateRunning and N.GateRunning() and N.GateStop and N.InvokeGateMethod then
+            N.InvokeGateMethod(N.GateStop)
+        end
+        S.ownsGate = false
+    end)
+    if N.RestoreSaucySettings then pcall(N.RestoreSaucySettings) end
+    pcall(function()
+        if (N.plugins and N.plugins.autohook) or C.EnableFishing then
+            if N.SetAutoHookOcean then N.SetAutoHookOcean(false) end
+            if IPC and IPC.AutoHook and IPC.AutoHook.SetPluginState then
+                IPC.AutoHook.SetPluginState(false)
+            end
+        end
+    end)
+    pcall(function()
+        if IPC and IPC.vnavmesh and IPC.vnavmesh.Stop then
+            IPC.vnavmesh.Stop()
+        end
+        S.ownsBellPath = false
+    end)
+    if N.StopHoH then pcall(N.StopHoH) end
+    if S.ownsCleanup and N.StopInventoryCleanup then pcall(N.StopInventoryCleanup) end
+    pcall(function()
+        if (N.plugins and N.plugins.autoretainer) or S.ownsAR then
+            N.ExecuteChatCommand("/autoretainer d")
+            S.ownsAR = false
+        end
+    end)
+end
+
+function N.FireGMAlert(event, fromCallback)
+    if type(event) ~= "table" then
+        event = { kind = "unknown", toast = "GM detected!", detail = tostring(event or "GM detected!") }
+    end
+    G.lastEvent = event
+    S.gmEvent = event
+    if N.stats then
+        N.stats.gmAlerts = (N.stats.gmAlerts or 0) + 1
+    end
+    pcall(N.LogOnly, "GM ALERT: " .. tostring(event.detail))
+
+    if C.GMAlertStopRun then
+        S.gmTriggered = true
+        S.stopping = true
+        N.EmergencyStopPlugins()
+        if N.Stop then pcall(N.Stop) end
+    end
+
+    if C.GMAlertSound and N.RestoreSound then
+        pcall(N.RestoreSound)
+    end
+
+    if C.GMAlertToast and Svc and Svc.Toasts then
+        local toastMsg = tostring(event.toast or event.detail)
+        local ok = pcall(function()
+            if Svc.Toasts.ShowError then
+                Svc.Toasts:ShowError(toastMsg)
+            else
+                Svc.Toasts:ShowNormal(toastMsg, nil)
+            end
+        end)
+        if not ok then
+            pcall(function() Svc.Toasts:ShowNormal(toastMsg, nil) end)
+        end
+    end
+
+    if C.GMAlertChat and Svc and Svc.Chat then
+        local chatMsg = "[Handler] GM ALERT: " .. tostring(event.detail)
+        local ok = pcall(function()
+            if Svc.Chat.PrintError then
+                Svc.Chat:PrintError(chatMsg)
+            else
+                Svc.Chat:Print(chatMsg)
+            end
+        end)
+        if not ok then
+            pcall(function() Svc.Chat:Print(chatMsg) end)
+        end
+    end
+
+    if C.GMAlertSound then
+        pcall(function()
+            if System and System.FlashIcon then System.FlashIcon() end
+        end)
+        N.ExecuteChatCommand("/echo [Handler] " .. tostring(event.toast or "GM detected!") .. " <se.6>")
+        if fromCallback then
+            -- Never block FFXIV's chat callback thread with synchronous Console.Beep; defer to macro thread.
+            G.pendingBeep = true
+        else
+            PlayBeeps(C.GMAlertBeepCount, C.GMAlertBeepFrequencyHz, C.GMAlertBeepDurationMs)
+        end
+    end
+
+    if type(C.GMAlertCommands) == "table" then
+        for _, cmd in ipairs(C.GMAlertCommands) do
+            N.ExecuteChatCommand(cmd)
+        end
+    end
+
+    if C.GMAlertKillGame then
+        pcall(N.LogOnly, "GM alert: executing /xlkill")
+        N.ExecuteChatCommand("/xlkill")
+    end
+
+    if not fromCallback and C.GMAlertStopRun then
+        error(N.GM_ABORT, 0)
+    end
+end
+
+function N.OnGMChat()
+    if not AnyGMActionEnabled() then return false end
+    local chatType = TriggerData and TriggerData.type
+    local isGM, typeName = IsGMChatType(chatType)
+    if not isGM then return false end
+
+    local sender = TriggerData and TriggerData.sender
+    if type(sender) ~= "string" then sender = nil end
+    if sender then sender = sender:match("^%s*(.-)%s*$") end
+    if sender == "" then sender = nil end
+
+    local msg = TriggerData and TriggerData.message
+    if type(msg) ~= "string" then msg = nil end
+    local snippet = msg and (#msg > 120 and (msg:sub(1, 117) .. "...") or msg) or nil
+
+    local toast = sender and ("GM message from " .. sender .. "!")
+        or ("GM chat (" .. tostring(typeName) .. ") received!")
+    local detail = "GM chat (" .. tostring(typeName) .. ")"
+    if sender then detail = detail .. " from " .. sender end
+    if snippet and snippet ~= "" then detail = detail .. ": " .. snippet end
+
+    if S.gmTriggered and C.GMAlertStopRun then
+        pcall(N.LogOnly, "Additional " .. detail)
+        return true
+    end
+
+    local now = Clock()
+    if not C.GMAlertStopRun and G.lastChatAlertAt >= 0 and (now - G.lastChatAlertAt) >= 0
+        and (now - G.lastChatAlertAt) < CHAT_ALERT_COOLDOWN then
+        pcall(N.LogOnly, "Additional " .. detail)
+        return true
+    end
+    G.lastChatAlertAt = now
+    G.fired = true
+
+    N.FireGMAlert({
+        kind = "chat",
+        chatType = typeName,
+        sender = sender,
+        message = msg,
+        toast = toast,
+        detail = detail,
+    }, true)
+    return true
+end
+
+function N.CheckGM(force)
+    if G.pendingBeep then
+        G.pendingBeep = false
+        if C.GMAlertSound then
+            PlayBeeps(C.GMAlertBeepCount, C.GMAlertBeepFrequencyHz, C.GMAlertBeepDurationMs)
+        end
+    end
+    if S.gmTriggered and C.GMAlertStopRun then
+        error(N.GM_ABORT, 0)
+    end
+    if not AnyGMActionEnabled() then
+        G.fired = false
+        return false
+    end
+
+    local now = Clock()
+    local interval = tonumber(C.GMScanInterval) or 0.5
+    if not force and interval > 0 and G.lastScanAt >= 0
+        and (now - G.lastScanAt) >= 0 and (now - G.lastScanAt) < interval then
+        return false
+    end
+    G.lastScanAt = now
+
+    local event = nil
+    if N.InMordionGaol() then
+        event = {
+            kind = "gaol",
+            territory = MORDION_GAOL,
+            toast = "Entered Mordion Gaol!",
+            detail = "Character entered Mordion Gaol (territory 176)!",
+        }
+    else
+        event = N.FindNearbyGM()
+    end
+
+    if not event then
+        G.fired = false
+        return false
+    end
+    if G.fired then return true end
+    G.fired = true
+    N.FireGMAlert(event, false)
+    return true
 end
 end)()
 
@@ -1684,61 +2172,172 @@ end)()
 -- Module: breaks.lua
 -- ============================================================
 ;(function()
--- Existing v1.6 rest system, kept separate from activity handlers.
-local N=Handler
-local C=N.CFG
-local S=N.state
-local B={active=0,pending=nil,target=nil}
-N.breakState=B
+-- Human-like rest system with timed-event and skipped-GATE awareness.
+local N = Handler
+local C = N.CFG
+local S = N.state
+local B = { active = 0, pending = nil, target = nil }
+N.breakState = B
+
+local DEFAULT_INTERVALS = {
+    { weight = 80, min = 3300, max = 5700 },
+    { weight = 20, min = 5700, max = 8100 },
+}
+local DEFAULT_DURATIONS = {
+    { weight = 20, min = 360,  max = 600  },
+    { weight = 65, min = 720,  max = 1080 },
+    { weight = 15, min = 1080, max = 1440 },
+}
+
+local function RollWeighted(bands, defaults)
+    local list = (type(bands) == "table" and #bands > 0) and bands or defaults
+    local total = 0
+    for _, b in ipairs(list) do
+        local w = tonumber(b.weight) or 0
+        if w > 0 then total = total + w end
+    end
+    if total <= 0 then
+        local first = list[1] or defaults[1]
+        return math.random(first.min, first.max)
+    end
+    local roll, acc = math.random(1, total), 0
+    for _, b in ipairs(list) do
+        local w = tonumber(b.weight) or 0
+        if w > 0 then
+            acc = acc + w
+            if roll <= acc then
+                local lo = math.max(1, math.floor(b.min))
+                local hi = math.max(lo, math.floor(b.max))
+                return math.random(lo, hi)
+            end
+        end
+    end
+    local last = list[#list]
+    return math.random(math.max(1, math.floor(last.min)), math.max(1, math.floor(last.max)))
+end
+
 local function Interval()
-    if math.random(1,100)<=85 then return math.random(1200,2400) end
-    return math.random(2700,3900)
+    return RollWeighted(C.BreakIntervals, DEFAULT_INTERVALS)
 end
+
 local function Duration()
-    local roll=math.random(1,100)
-    if roll<=75 then return math.random(15,60) end
-    if roll<=95 then return math.random(60,150) end
-    return math.random(180,240)
+    return RollWeighted(C.BreakDurations, DEFAULT_DURATIONS)
 end
+
+local function FormatBreak(seconds)
+    seconds = math.max(0, math.floor(seconds))
+    if seconds < 60 then return tostring(seconds) .. "s" end
+    local mins = math.floor(seconds / 60)
+    local rem = seconds % 60
+    if rem == 0 then return string.format("%dm", mins) end
+    return string.format("%dm %02ds", mins, rem)
+end
+
 function N.InitBreaks()
-    B.active,B.pending,B.target=0,nil,Interval()
-    if C.EnableBreaks then N.Log("First break after approximately "..math.floor(B.target/60).." minutes of activity") end
-end
-function N.RunTimed(fn,...)
-    local started=os.time()
-    fn(...)
-    if not C.EnableBreaks then return end
-    B.active=B.active+math.max(0,os.time()-started)
-    if not B.pending and B.active>=B.target then
-        B.pending=Duration()
-        N.Log("Break due: "..B.pending.." seconds")
+    B.active, B.pending, B.target = 0, nil, Interval()
+    if C.EnableBreaks then
+        N.Log("First break after approximately " .. math.floor(B.target / 60) .. " minutes of activity")
     end
 end
-function N.TakeBreak()
+
+function N.RunTimed(fn, ...)
+    local started = os.time()
+    fn(...)
+    if not C.EnableBreaks or S.stopping or S.gmTriggered then return end
+    B.active = B.active + math.max(0, os.time() - started)
+    if not B.pending and B.target and B.active >= B.target then
+        B.pending = Duration()
+        N.Log("Break due: " .. FormatBreak(B.pending))
+    end
+end
+
+-- Decides whether a break can start now without overlapping `deadline`.
+-- Also schedules a clean break early when a skipped-GATE window opens and a break is approaching.
+function N.PrepareBreak(now, deadline)
+    if not C.EnableBreaks then return false end
+    deadline = deadline or math.huge
+    local safety = C.SafetyBuffer or 10
+    local available = deadline < math.huge and (deadline - now - safety) or math.huge
+    local minFit = C.BreakMinFitDuration or 600
+
+    if not B.pending then
+        local threshold = C.BreakSkippedGateThreshold or 0.65
+        if B.target and B.active >= B.target * threshold
+            and N.HasSkippedGateWindow and N.HasSkippedGateWindow(now) then
+            local candidate = Duration()
+            if candidate <= available then
+                B.pending = candidate
+                N.Log("Skipped GATE window open; scheduling break (" .. FormatBreak(B.pending) .. ")")
+                return true
+            elseif available >= minFit then
+                B.pending = math.floor(available)
+                N.Log("Skipped GATE window open; scheduling break (" .. FormatBreak(B.pending) .. ")")
+                return true
+            end
+        end
+        return false
+    end
+
+    if B.pending <= available then return true end
+
+    local overdueAfter = C.BreakOverdueClampAfter or 2400
+    if B.target and B.active >= B.target + overdueAfter and available >= minFit then
+        B.pending = math.floor(available)
+        N.Log("Adjusting overdue break to fit window: " .. FormatBreak(B.pending))
+        return true
+    end
+    return false
+end
+
+function N.TakeBreak(deadline)
     if not B.pending then return end
-    S.activity="Break"
-    N.Log("Taking a "..B.pending.." second break")
-    local started=os.time()
-    local finish=started+B.pending
-    S.breakStarted=started
-    while os.time()<finish do
+    S.activity = "Break"
+    N.Log("Taking a " .. FormatBreak(B.pending) .. " break")
+    local started = os.time()
+    local finish = started + B.pending
+    local safety = C.SafetyBuffer or 10
+    S.breakStarted = started
+    while os.time() < finish do
+        if S.stopping or S.gmTriggered then
+            N.stats.breakSeconds = N.stats.breakSeconds + math.max(0, os.time() - started)
+            S.breakStarted = nil
+            B.pending = math.max(1, finish - os.time())
+            S.activity = "Idle"
+            return
+        end
+        if deadline and deadline < math.huge and os.time() + safety >= deadline then
+            local elapsed = math.max(0, os.time() - started)
+            local remaining = math.max(0, finish - os.time())
+            N.stats.breakSeconds = N.stats.breakSeconds + elapsed
+            S.breakStarted = nil
+            S.activity = "Idle"
+            if elapsed >= (C.BreakMinFitDuration or 600) or remaining <= 60 then
+                N.stats.breaks = N.stats.breaks + 1
+                B.active, B.pending, B.target = 0, nil, Interval()
+                N.Log("Break wrapped up early for scheduled activity")
+            else
+                B.pending = math.max(1, remaining)
+                N.Log("Break paused for scheduled activity; will resume later")
+            end
+            return
+        end
         if not N.Free() or N.ARBusy() or N.BellOccupied() or N.TravelBusy() or N.FishingRunning() or N.GateRunning() then
-            N.stats.breakSeconds=N.stats.breakSeconds+math.max(0,os.time()-started)
-            S.breakStarted=nil
-            B.pending=math.max(1,finish-os.time())
-            S.activity="Idle"
+            N.stats.breakSeconds = N.stats.breakSeconds + math.max(0, os.time() - started)
+            S.breakStarted = nil
+            B.pending = math.max(1, finish - os.time())
+            S.activity = "Idle"
             N.Log("Break interrupted; will resume later")
             return
         end
         N.Sleep(1)
     end
-    N.stats.breakSeconds=N.stats.breakSeconds+math.max(0,os.time()-started)
-    N.stats.breaks=N.stats.breaks+1
-    S.breakStarted=nil
-    B.active,B.pending,B.target=0,nil,Interval()
-    S.activity="Idle"
+    N.stats.breakSeconds = N.stats.breakSeconds + math.max(0, os.time() - started)
+    N.stats.breaks = N.stats.breaks + 1
+    S.breakStarted = nil
+    B.active, B.pending, B.target = 0, nil, Interval()
+    S.activity = "Idle"
     N.Log("Break finished")
-    N.Log("Next break after approximately "..math.floor(B.target/60).." minutes of activity")
+    N.Log("Next break after approximately " .. math.floor(B.target / 60) .. " minutes of activity")
 end
 end)()
 
@@ -1873,6 +2472,7 @@ function N.RunInventoryCleanup(deadline)
     if S.ownsCleanup then N.StopInventoryCleanup() end
     S.activity = previousActivity
     if not ok then
+        if (N.IsGMAbort and N.IsGMAbort(err)) or err == N.GM_ABORT then error(err, 0) end
         N.Log("Inventory cleanup handoff error: " .. tostring(err))
     end
 end
@@ -2144,6 +2744,27 @@ function N.NextGate(now)
             if plan then return plan end
         end
     end
+end
+
+-- True when GATEs are enabled and an upcoming (or just-started) unsupported GATE
+-- (e.g. SliceIsRight, Cliffhanger, LeapOfFaith) precedes the next supported GATE.
+function N.HasSkippedGateWindow(now)
+    if not C.EnableGates then return false end
+    local slot = math.floor(now / 1200) * 1200
+    local travel = N.AtGoldSaucer() and 0 or C.SaucerTravel
+    for i = 0, 12 do
+        local candidate = slot + i * 1200
+        if candidate > S.lastGate then
+            local name = N.PredictGate(candidate)
+            if N.SupportedGate(name) then
+                local plan = N.MakeGatePlan(now, candidate, name, travel)
+                if plan then return false end
+            elseif candidate >= now - 60 then
+                return true
+            end
+        end
+    end
+    return false
 end
 
 function N.LogGatePlan(plan)
@@ -2568,7 +3189,9 @@ end
 local function WaitAddon(name, timeoutSec)
     local t = 0
     while not AddonReady(name) do
+        if N.CheckGM then N.CheckGM() end
         yield("/wait 0.5"); t = t + 0.5
+        if N.CheckGM then N.CheckGM() end
         if t >= timeoutSec then error("Timed out waiting for " .. name) end
     end
 end
@@ -2637,6 +3260,7 @@ local function CloseEntryWindows()
 end
 
 local function OpenSaveWindow()
+    if N.CheckGM then N.CheckGM() end
     -- Find Kyusei by ID, then use the name the game shows for her.
     local npcName = nil
     for obj in luanet.each(Svc.Objects) do
@@ -2866,7 +3490,12 @@ function DDX.WatchRoom()
         w.room, w.x, w.z, w.t = room, x, z, t
     end)
 end
-local function Wait(sec) DDX.WatchRoom(); yield("/wait " .. sec) end
+local function Wait(sec)
+    if N.CheckGM then N.CheckGM() end
+    DDX.WatchRoom()
+    yield("/wait " .. sec)
+    if N.CheckGM then N.CheckGM() end
+end
 
 local function WaitUntil(pred, timeoutSec, label)
     local t = 0
@@ -3570,7 +4199,10 @@ local function Explore()
     -- then, if it still hasn't shown up, the general search below.
     if HOH_EXPLORE_ROOMS ~= nil then
         local ok, err = pcall(HOH_EXPLORE_ROOMS, function() return FindObject(HOARD_MARKER_ID) ~= nil end)
-        if not ok then LogD("Explore by spots: " .. tostring(err)) end
+        if not ok then
+            if N.IsGMAbort and N.IsGMAbort(err) then error(err, 0) end
+            LogD("Explore by spots: " .. tostring(err))
+        end
         local m = FindObject(HOARD_MARKER_ID)
         if m ~= nil or IsDead() then return m end
     end
@@ -4744,7 +5376,9 @@ local function GoToKyusei()
         end
         local t = 0
         while t < 180 and Dist3() > near and (IPC.vnavmesh.PathfindInProgress() or IPC.vnavmesh.IsRunning()) do
+            if N.CheckGM then N.CheckGM() end
             yield("/wait 0.2"); t = t + 0.2
+            if N.CheckGM then N.CheckGM() end
         end
         IPC.vnavmesh.Stop()
     end
@@ -4886,6 +5520,7 @@ local C=N.CFG
 local S=N.state
 
 function N.OnChatMessage()
+    if N.OnGMChat then N.OnGMChat() end
     local msg = TriggerData and TriggerData.message
     if S.activity == "HoH" and N.OnHoHChat then N.OnHoHChat(msg) end
     if S.activity == "Cleanup" and N.OnCleanupChat then N.OnCleanupChat(msg) end
@@ -4961,7 +5596,7 @@ local function SessionActivities()
         if a.rank == b.rank then return a.defaultRank < b.defaultRank end
         return a.rank < b.rank
     end)
-    for _, key in ipairs({"EnableBreaks", "EnableInventoryCleanup", "EnableHoardAchievements", "EnableTankAchievements", "StopOnAchievement"}) do
+    for _, key in ipairs({"EnableBreaks", "EnableInventoryCleanup", "EnableGMAlert", "GMAlertStopRun", "GMAlertKillGame", "EnableHoardAchievements", "EnableTankAchievements", "StopOnAchievement"}) do
         C[key] = N.ReadSessionToggle(key, C[key] or false)
     end
     return ordered
@@ -4984,32 +5619,42 @@ local function CheckPlugins(ordered)
 end
 
 local rest = { run = N.TakeBreak }
-local function BreakFits(now, deadline)
+local function BreakReady(now, deadline)
+    if N.PrepareBreak then return N.PrepareBreak(now, deadline) end
     return C.EnableBreaks and N.breakState.pending and now + N.breakState.pending + C.SafetyBuffer <= deadline
 end
 
 -- Timed events compete when ready. Filler must finish before the next higher-ranked departure.
+-- Breaks never overlap any enabled timed event (GATE or ocean fishing), regardless of priority order.
 function N.ChooseActivity(ordered, now)
-    local reserveAt, readyAt = math.huge, math.huge
+    local plans = {}
+    local breakDeadline = math.huge
     local enabled = false
-    for _, activity in ipairs(ordered) do
+    for i, activity in ipairs(ordered) do
         if C["Enable" .. activity.key] then
             enabled = true
             local plan = activity.plan(now)
-            if plan then
-                if plan.ReadyAt then
-                    if now >= plan.ReadyAt then return activity, plan end
-                    reserveAt = math.min(reserveAt, plan.ReserveAt)
-                    readyAt = math.min(readyAt, plan.ReadyAt)
-                elseif now + plan.Duration + C.SafetyBuffer <= reserveAt then
-                    if BreakFits(now, readyAt) then return rest end
-                    if reserveAt < math.huge then plan.Deadline = reserveAt end
-                    return activity, plan
-                end
+            plans[i] = plan
+            if plan and plan.ReadyAt then
+                breakDeadline = math.min(breakDeadline, plan.ReadyAt)
             end
         end
     end
-    if enabled and BreakFits(now, readyAt) then return rest end
+    local reserveAt = math.huge
+    for i, activity in ipairs(ordered) do
+        local plan = plans[i]
+        if plan then
+            if plan.ReadyAt then
+                if now >= plan.ReadyAt then return activity, plan end
+                reserveAt = math.min(reserveAt, plan.ReserveAt)
+            elseif now + plan.Duration + C.SafetyBuffer <= reserveAt then
+                if BreakReady(now, breakDeadline) then return rest, { Deadline = breakDeadline } end
+                if reserveAt < math.huge then plan.Deadline = reserveAt end
+                return activity, plan
+            end
+        end
+    end
+    if enabled and BreakReady(now, breakDeadline) then return rest, { Deadline = breakDeadline } end
     return nil, nil, enabled
 end
 
@@ -5036,43 +5681,64 @@ function N.Start()
         assert(not IPC.AutoRetainer.GetMultiModeEnabled(), "Disable AutoRetainer multi-mode")
     end
     N.ResetStats()
-    N.SampleQuickExplorations()
-    local nextRetainerSample = os.time() + 30
-    N.InitializeAchievements()
-    if C.EnableFishing then
-        N.SetAutoHookOcean(false)
-        IPC.AutoHook.SetPluginState(false)
-    end
     S.stopping = false
-    S.started = true
-    N.MuteGame()
-    N.Log("Handler v" .. N.VERSION .. " priority: " .. table.concat(names, " > "))
-    N.InitBreaks()
+    if N.ResetGM then N.ResetGM() end
 
-    while true do
-        local now = os.time()
-        if C.EnableRetainers and now >= nextRetainerSample then
-            N.SampleQuickExplorations()
-            nextRetainerSample = now + 30
+    local ok, err = pcall(function()
+        if N.CheckGM then N.CheckGM(true) end
+        N.SampleQuickExplorations()
+        local nextRetainerSample = os.time() + 30
+        N.InitializeAchievements()
+        if N.CheckGM then N.CheckGM() end
+        if S.stopping or (S.gmTriggered and C.GMAlertStopRun) then return end
+        if C.EnableFishing then
+            N.SetAutoHookOcean(false)
+            IPC.AutoHook.SetPluginState(false)
         end
-        if not N.Free() or N.TravelBusy() or N.ARBusy() or N.FishingRunning() or N.GateRunning() then
-            N.Sleep(C.PollInterval)
-        elseif next(N.achievements.pendingRefresh) then
-            N.ProcessPendingAchievementRefreshes()
-        else
-            local activity, plan, enabled = N.ChooseActivity(ordered, now)
-            if activity == rest then
-                N.TakeBreak()
-            elseif activity then
-                N.RunTimed(activity.run, plan)
-            elseif enabled then
+        S.started = true
+        N.MuteGame()
+        N.Log("Handler v" .. N.VERSION .. " priority: " .. table.concat(names, " > "))
+        if C.EnableGMAlert then
+            N.LogOnly(string.format("Anti-GM watcher active (stop=%s, toast=%s, chat=%s, sound=%s, kill=%s)",
+                tostring(C.GMAlertStopRun), tostring(C.GMAlertToast), tostring(C.GMAlertChat),
+                tostring(C.GMAlertSound), tostring(C.GMAlertKillGame)))
+        end
+        N.InitBreaks()
+
+        while not S.stopping do
+            if N.CheckGM then N.CheckGM() end
+            if S.stopping then return end
+            local now = os.time()
+            if C.EnableRetainers and now >= nextRetainerSample then
+                N.SampleQuickExplorations()
+                nextRetainerSample = now + 30
+            end
+            if not N.Free() or N.TravelBusy() or N.ARBusy() or N.FishingRunning() or N.GateRunning() then
                 N.Sleep(C.PollInterval)
+            elseif next(N.achievements.pendingRefresh) then
+                N.ProcessPendingAchievementRefreshes()
             else
-                N.Log("All selected activities have finished.")
-                N.Stop()
-                return
+                local activity, plan, enabled = N.ChooseActivity(ordered, now)
+                if activity == rest then
+                    N.TakeBreak(plan and plan.Deadline)
+                elseif activity then
+                    N.RunTimed(activity.run, plan)
+                elseif enabled then
+                    N.Sleep(C.PollInterval)
+                else
+                    N.Log("All selected activities have finished.")
+                    N.Stop()
+                    return
+                end
             end
         end
+    end)
+    if not ok then
+        if (N.IsGMAbort and N.IsGMAbort(err)) or err == N.GM_ABORT then
+            if S.started then pcall(N.Stop) end
+            return
+        end
+        error(err, 0)
     end
 end
 end)()

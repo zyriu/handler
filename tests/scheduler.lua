@@ -34,7 +34,7 @@ local function session(settings, plugins, now, afterRun, territory, territoryUse
     end }
     env.IPC = { AutoHook = { SetPluginState = function() end }, Lifestream = { IsBusy = function() return false end } }
     local function loadModule(file) assert(loadfile(file, "t", env))() end
-    for _, file in ipairs({"config", "core", "stats", "achievements", "breaks", "cleanup", "retainers", "fishing", "gates", "hoh"}) do
+    for _, file in ipairs({"config", "core", "stats", "gm", "achievements", "breaks", "cleanup", "retainers", "fishing", "gates", "hoh"}) do
         loadModule(file .. ".lua")
     end
     local h = env.Handler

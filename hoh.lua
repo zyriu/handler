@@ -209,7 +209,9 @@ end
 local function WaitAddon(name, timeoutSec)
     local t = 0
     while not AddonReady(name) do
+        if N.CheckGM then N.CheckGM() end
         yield("/wait 0.5"); t = t + 0.5
+        if N.CheckGM then N.CheckGM() end
         if t >= timeoutSec then error("Timed out waiting for " .. name) end
     end
 end
@@ -278,6 +280,7 @@ local function CloseEntryWindows()
 end
 
 local function OpenSaveWindow()
+    if N.CheckGM then N.CheckGM() end
     -- Find Kyusei by ID, then use the name the game shows for her.
     local npcName = nil
     for obj in luanet.each(Svc.Objects) do
@@ -507,7 +510,12 @@ function DDX.WatchRoom()
         w.room, w.x, w.z, w.t = room, x, z, t
     end)
 end
-local function Wait(sec) DDX.WatchRoom(); yield("/wait " .. sec) end
+local function Wait(sec)
+    if N.CheckGM then N.CheckGM() end
+    DDX.WatchRoom()
+    yield("/wait " .. sec)
+    if N.CheckGM then N.CheckGM() end
+end
 
 local function WaitUntil(pred, timeoutSec, label)
     local t = 0
@@ -1211,7 +1219,10 @@ local function Explore()
     -- then, if it still hasn't shown up, the general search below.
     if HOH_EXPLORE_ROOMS ~= nil then
         local ok, err = pcall(HOH_EXPLORE_ROOMS, function() return FindObject(HOARD_MARKER_ID) ~= nil end)
-        if not ok then LogD("Explore by spots: " .. tostring(err)) end
+        if not ok then
+            if N.IsGMAbort and N.IsGMAbort(err) then error(err, 0) end
+            LogD("Explore by spots: " .. tostring(err))
+        end
         local m = FindObject(HOARD_MARKER_ID)
         if m ~= nil or IsDead() then return m end
     end
@@ -2385,7 +2396,9 @@ local function GoToKyusei()
         end
         local t = 0
         while t < 180 and Dist3() > near and (IPC.vnavmesh.PathfindInProgress() or IPC.vnavmesh.IsRunning()) do
+            if N.CheckGM then N.CheckGM() end
             yield("/wait 0.2"); t = t + 0.2
+            if N.CheckGM then N.CheckGM() end
         end
         IPC.vnavmesh.Stop()
     end

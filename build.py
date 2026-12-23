@@ -17,6 +17,7 @@ MODULES = [
     "config.lua",
     "core.lua",
     "stats.lua",
+    "gm.lua",
     "achievements.lua",
     "breaks.lua",
     "cleanup.lua",

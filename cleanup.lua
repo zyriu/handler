@@ -125,6 +125,7 @@ function N.RunInventoryCleanup(deadline)
     if S.ownsCleanup then N.StopInventoryCleanup() end
     S.activity = previousActivity
     if not ok then
+        if (N.IsGMAbort and N.IsGMAbort(err)) or err == N.GM_ABORT then error(err, 0) end
         N.Log("Inventory cleanup handoff error: " .. tostring(err))
     end
 end

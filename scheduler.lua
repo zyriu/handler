@@ -4,6 +4,7 @@ local C=N.CFG
 local S=N.state
 
 function N.OnChatMessage()
+    if N.OnGMChat then N.OnGMChat() end
     local msg = TriggerData and TriggerData.message
     if S.activity == "HoH" and N.OnHoHChat then N.OnHoHChat(msg) end
     if S.activity == "Cleanup" and N.OnCleanupChat then N.OnCleanupChat(msg) end
@@ -79,7 +80,7 @@ local function SessionActivities()
         if a.rank == b.rank then return a.defaultRank < b.defaultRank end
         return a.rank < b.rank
     end)
-    for _, key in ipairs({"EnableBreaks", "EnableInventoryCleanup", "EnableHoardAchievements", "EnableTankAchievements", "StopOnAchievement"}) do
+    for _, key in ipairs({"EnableBreaks", "EnableInventoryCleanup", "EnableGMAlert", "GMAlertStopRun", "GMAlertKillGame", "EnableHoardAchievements", "EnableTankAchievements", "StopOnAchievement"}) do
         C[key] = N.ReadSessionToggle(key, C[key] or false)
     end
     return ordered
@@ -102,32 +103,42 @@ local function CheckPlugins(ordered)
 end
 
 local rest = { run = N.TakeBreak }
-local function BreakFits(now, deadline)
+local function BreakReady(now, deadline)
+    if N.PrepareBreak then return N.PrepareBreak(now, deadline) end
     return C.EnableBreaks and N.breakState.pending and now + N.breakState.pending + C.SafetyBuffer <= deadline
 end
 
 -- Timed events compete when ready. Filler must finish before the next higher-ranked departure.
+-- Breaks never overlap any enabled timed event (GATE or ocean fishing), regardless of priority order.
 function N.ChooseActivity(ordered, now)
-    local reserveAt, readyAt = math.huge, math.huge
+    local plans = {}
+    local breakDeadline = math.huge
     local enabled = false
-    for _, activity in ipairs(ordered) do
+    for i, activity in ipairs(ordered) do
         if C["Enable" .. activity.key] then
             enabled = true
             local plan = activity.plan(now)
-            if plan then
-                if plan.ReadyAt then
-                    if now >= plan.ReadyAt then return activity, plan end
-                    reserveAt = math.min(reserveAt, plan.ReserveAt)
-                    readyAt = math.min(readyAt, plan.ReadyAt)
-                elseif now + plan.Duration + C.SafetyBuffer <= reserveAt then
-                    if BreakFits(now, readyAt) then return rest end
-                    if reserveAt < math.huge then plan.Deadline = reserveAt end
-                    return activity, plan
-                end
+            plans[i] = plan
+            if plan and plan.ReadyAt then
+                breakDeadline = math.min(breakDeadline, plan.ReadyAt)
             end
         end
     end
-    if enabled and BreakFits(now, readyAt) then return rest end
+    local reserveAt = math.huge
+    for i, activity in ipairs(ordered) do
+        local plan = plans[i]
+        if plan then
+            if plan.ReadyAt then
+                if now >= plan.ReadyAt then return activity, plan end
+                reserveAt = math.min(reserveAt, plan.ReserveAt)
+            elseif now + plan.Duration + C.SafetyBuffer <= reserveAt then
+                if BreakReady(now, breakDeadline) then return rest, { Deadline = breakDeadline } end
+                if reserveAt < math.huge then plan.Deadline = reserveAt end
+                return activity, plan
+            end
+        end
+    end
+    if enabled and BreakReady(now, breakDeadline) then return rest, { Deadline = breakDeadline } end
     return nil, nil, enabled
 end
 
@@ -154,42 +165,63 @@ function N.Start()
         assert(not IPC.AutoRetainer.GetMultiModeEnabled(), "Disable AutoRetainer multi-mode")
     end
     N.ResetStats()
-    N.SampleQuickExplorations()
-    local nextRetainerSample = os.time() + 30
-    N.InitializeAchievements()
-    if C.EnableFishing then
-        N.SetAutoHookOcean(false)
-        IPC.AutoHook.SetPluginState(false)
-    end
     S.stopping = false
-    S.started = true
-    N.MuteGame()
-    N.Log("Handler v" .. N.VERSION .. " priority: " .. table.concat(names, " > "))
-    N.InitBreaks()
+    if N.ResetGM then N.ResetGM() end
 
-    while true do
-        local now = os.time()
-        if C.EnableRetainers and now >= nextRetainerSample then
-            N.SampleQuickExplorations()
-            nextRetainerSample = now + 30
+    local ok, err = pcall(function()
+        if N.CheckGM then N.CheckGM(true) end
+        N.SampleQuickExplorations()
+        local nextRetainerSample = os.time() + 30
+        N.InitializeAchievements()
+        if N.CheckGM then N.CheckGM() end
+        if S.stopping or (S.gmTriggered and C.GMAlertStopRun) then return end
+        if C.EnableFishing then
+            N.SetAutoHookOcean(false)
+            IPC.AutoHook.SetPluginState(false)
         end
-        if not N.Free() or N.TravelBusy() or N.ARBusy() or N.FishingRunning() or N.GateRunning() then
-            N.Sleep(C.PollInterval)
-        elseif next(N.achievements.pendingRefresh) then
-            N.ProcessPendingAchievementRefreshes()
-        else
-            local activity, plan, enabled = N.ChooseActivity(ordered, now)
-            if activity == rest then
-                N.TakeBreak()
-            elseif activity then
-                N.RunTimed(activity.run, plan)
-            elseif enabled then
+        S.started = true
+        N.MuteGame()
+        N.Log("Handler v" .. N.VERSION .. " priority: " .. table.concat(names, " > "))
+        if C.EnableGMAlert then
+            N.LogOnly(string.format("Anti-GM watcher active (stop=%s, toast=%s, chat=%s, sound=%s, kill=%s)",
+                tostring(C.GMAlertStopRun), tostring(C.GMAlertToast), tostring(C.GMAlertChat),
+                tostring(C.GMAlertSound), tostring(C.GMAlertKillGame)))
+        end
+        N.InitBreaks()
+
+        while not S.stopping do
+            if N.CheckGM then N.CheckGM() end
+            if S.stopping then return end
+            local now = os.time()
+            if C.EnableRetainers and now >= nextRetainerSample then
+                N.SampleQuickExplorations()
+                nextRetainerSample = now + 30
+            end
+            if not N.Free() or N.TravelBusy() or N.ARBusy() or N.FishingRunning() or N.GateRunning() then
                 N.Sleep(C.PollInterval)
+            elseif next(N.achievements.pendingRefresh) then
+                N.ProcessPendingAchievementRefreshes()
             else
-                N.Log("All selected activities have finished.")
-                N.Stop()
-                return
+                local activity, plan, enabled = N.ChooseActivity(ordered, now)
+                if activity == rest then
+                    N.TakeBreak(plan and plan.Deadline)
+                elseif activity then
+                    N.RunTimed(activity.run, plan)
+                elseif enabled then
+                    N.Sleep(C.PollInterval)
+                else
+                    N.Log("All selected activities have finished.")
+                    N.Stop()
+                    return
+                end
             end
         end
+    end)
+    if not ok then
+        if (N.IsGMAbort and N.IsGMAbort(err)) or err == N.GM_ABORT then
+            if S.started then pcall(N.Stop) end
+            return
+        end
+        error(err, 0)
     end
 end
