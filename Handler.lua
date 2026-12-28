@@ -1,7 +1,7 @@
 --[=====[
 [[SND Metadata]]
 author: Handler
-version: 0.4.2
+version: 0.4.3
 description: Modular big fish, ocean fishing, GATEs, retainers, inventory cleanup and HoH scheduler
 plugin_dependencies: []
 dependencies: []
@@ -195,7 +195,7 @@ Handler.CFG = {
     GMAlertKillGame = false,
     GMScanInterval = 0.5,
 }
-Handler.VERSION = "0.4.2"
+Handler.VERSION = "0.4.3"
 
 function Handler.ReadSessionToggle(key, fallback)
     local ok, value = pcall(function() return Config.GetBool(key, fallback) end)
@@ -515,7 +515,11 @@ function N.TravelBusy()
     return N.plugins and N.plugins.lifestream and IPC.Lifestream.IsBusy() or false
 end
 function N.BellOpen() return Addons.GetAddon("RetainerList").Ready end
-function N.BellOccupied() return Svc.Condition[N.ConditionFlag.OccupiedSummoningBell] end
+-- Dalamud ConditionFlag numbers. Indexing with the enum itself always gives nil: plugins get an
+-- ICondition whose only indexer NLua can see takes a number.
+N.CONDITION = { Gathering = 6, Fishing = 43, OccupiedSummoningBell = 50 }
+function N.InCondition(number) return Svc.Condition[number] == true end
+function N.BellOccupied() return N.InCondition(N.CONDITION.OccupiedSummoningBell) end
 function N.BellSessionActive() return N.BellOpen() or N.BellOccupied() or N.ARBusy() end
 local INN_TERRITORY_USE = 2
 -- Fallback inn room TerritoryType IDs when Excel is unavailable.
@@ -3313,10 +3317,8 @@ end
 
 -- Fishing ------------------------------------------------------------------------------------------------
 
-local function IsFishing() return Svc.Condition[N.ConditionFlag.Fishing] == true end
-
 -- Gathering stays set while the rod is out, also between casts.
-local function RodOut() return IsFishing() or Svc.Condition[N.ConditionFlag.Gathering] == true end
+local function RodOut() return N.InCondition(N.CONDITION.Fishing) or N.InCondition(N.CONDITION.Gathering) end
 
 local function SelectedPreset()
     local config = HookPresets()
@@ -3357,7 +3359,7 @@ end
 
 local function QuitFishing()
     local started = os.time()
-    while RodOut() and os.time() - started < 90 do
+    while (RodOut() or not N.Free()) and os.time() - started < 90 do
         -- Quit is refused while the line is out; Rest reels it in first.
         if os.time() - started >= 4 then pcall(function() Actions.ExecuteAction(REST) end); N.Sleep(1) end
         pcall(function() Actions.ExecuteAction(QUIT) end)
@@ -3382,6 +3384,7 @@ local function FishUntilDone(fish)
     N.Log("AutoHook fishing with preset: " .. fish.Preset)
     local before, count = BagCount(fish.ItemId), 0
     local activeAt, restarts, previous = os.time(), 0, fish.Preset
+    local fished = false
     while not S.stopping do
         count = math.max(count, BagCount(fish.ItemId) - before)
         if count >= fish.Missing then break end
@@ -3389,8 +3392,10 @@ local function FishUntilDone(fish)
         if now >= fish.End + C.BigFishEndGrace then N.Log("Window over: " .. fish.Name); break end
         local presetOk, preset = pcall(SelectedPreset)
         if presetOk and preset ~= previous then N.LogOnly("AutoHook preset: " .. preset); previous = preset end
-        if IsFishing() then
-            activeAt = now
+        if RodOut() then
+            activeAt, fished = now, true
+        elseif fished and now < fish.Start then
+            -- Prep is done and the preset is waiting for the window; leave it alone.
         elseif now - activeAt >= C.BigFishIdleRestart then
             if restarts >= 3 then N.Log("AutoHook stopped fishing for " .. fish.Name); break end
             restarts, activeAt = restarts + 1, now

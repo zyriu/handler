@@ -298,7 +298,11 @@ function N.TravelBusy()
     return N.plugins and N.plugins.lifestream and IPC.Lifestream.IsBusy() or false
 end
 function N.BellOpen() return Addons.GetAddon("RetainerList").Ready end
-function N.BellOccupied() return Svc.Condition[N.ConditionFlag.OccupiedSummoningBell] end
+-- Dalamud ConditionFlag numbers. Indexing with the enum itself always gives nil: plugins get an
+-- ICondition whose only indexer NLua can see takes a number.
+N.CONDITION = { Gathering = 6, Fishing = 43, OccupiedSummoningBell = 50 }
+function N.InCondition(number) return Svc.Condition[number] == true end
+function N.BellOccupied() return N.InCondition(N.CONDITION.OccupiedSummoningBell) end
 function N.BellSessionActive() return N.BellOpen() or N.BellOccupied() or N.ARBusy() end
 local INN_TERRITORY_USE = 2
 -- Fallback inn room TerritoryType IDs when Excel is unavailable.

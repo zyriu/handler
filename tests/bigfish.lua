@@ -16,7 +16,9 @@ local function makeEnv()
     local now = 10000
     env.os = setmetatable({ time = function() return now end }, { __index = os })
     env.Player = { Available = true, IsBusy = false, IsInDuty = false, Job = { Id = 18 } }
-    env.Svc = { ClientState = { TerritoryType = 177 }, Condition = {} }
+    env.Svc = { ClientState = { TerritoryType = 177 }, Condition = setmetatable({}, { __index = function(_, key)
+        assert(math.type(key) == "integer", "conditions can only be read by number")
+    end }) }
     env.luanet = {
         each = each,
         import_type = function(name)
@@ -35,7 +37,6 @@ local function makeEnv()
     local h, logs = env.Handler, {}
     h.Log = function(m) logs[#logs + 1] = m end
     h.LogOnly = h.Log
-    h.ConditionFlag = { Fishing = "Fishing", Gathering = "Gathering" }
     h.ResetStats()
     return h, env, logs, function(t) now = t end, function() return now end
 end
@@ -211,14 +212,17 @@ local function run(options)
         elseif name == "AutoHook.SetAutoStartFishing" then note("auto:" .. tostring(a))
         elseif name == "AutoHook.StartFishing" then
             assert(not gbrOn and autoGather.UseAutoHook, "GBR must be stopped and restored before AutoHook casts")
-            fishing = true; env.Svc.Condition.Fishing = true; note("cast")
+            fishing = true; env.Svc.Condition[6] = true; note("cast")
         else error("unexpected IPC " .. name) end
     end
     env.Inventory = { GetItemCount = function() return bags end, GetCollectableItemCount = function() return 0 end }
-    env.Actions.ExecuteAction = function(id) if id == 299 then fishing = false; env.Svc.Condition.Fishing = false; note("quit") end end
+    env.Actions.ExecuteAction = function(id) if id == 299 then fishing = false; env.Svc.Condition[6] = false; note("quit") end end
     h.Sleep = function(s)
         setNow(getNow() + s)
         if options.catchAt and fishing and getNow() >= options.catchAt then bags = 1 end
+        if options.idleFrom and fishing and getNow() >= options.idleFrom and getNow() < options.idleFrom + 5 then
+            fishing = false; env.Svc.Condition[6] = false; note("rodin")
+        end
         if options.gmAt and getNow() >= options.gmAt then error("gm") end
     end
     h.ReturnToInn = function() note("inn"); return true end
@@ -246,6 +250,13 @@ end
 do
     local r = run({})
     assert(r.h.stats.bigFishCaught == 0 and r.now >= 11600 and r.now < 11700 and r.calls:find("quit inn", 1, true))
+end
+-- A preset that puts the rod away after prep is left alone until the window opens, then cast again if needed.
+do
+    local r = run({ at = 10300, idleFrom = 10500, catchAt = 11100 })
+    local _, casts = r.calls:gsub("cast", "")
+    assert(casts == 2 and r.h.stats.bigFishCaught == 1, r.calls)
+    assert(not table.concat(r.logs, "\n"):find("stopped fishing", 1, true))
 end
 -- Leaving more than ten minutes early still works, and every setting is restored even if GBR dropped the override.
 do

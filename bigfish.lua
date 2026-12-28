@@ -452,10 +452,8 @@ end
 
 -- Fishing ------------------------------------------------------------------------------------------------
 
-local function IsFishing() return Svc.Condition[N.ConditionFlag.Fishing] == true end
-
 -- Gathering stays set while the rod is out, also between casts.
-local function RodOut() return IsFishing() or Svc.Condition[N.ConditionFlag.Gathering] == true end
+local function RodOut() return N.InCondition(N.CONDITION.Fishing) or N.InCondition(N.CONDITION.Gathering) end
 
 local function SelectedPreset()
     local config = HookPresets()
@@ -496,7 +494,7 @@ end
 
 local function QuitFishing()
     local started = os.time()
-    while RodOut() and os.time() - started < 90 do
+    while (RodOut() or not N.Free()) and os.time() - started < 90 do
         -- Quit is refused while the line is out; Rest reels it in first.
         if os.time() - started >= 4 then pcall(function() Actions.ExecuteAction(REST) end); N.Sleep(1) end
         pcall(function() Actions.ExecuteAction(QUIT) end)
@@ -521,6 +519,7 @@ local function FishUntilDone(fish)
     N.Log("AutoHook fishing with preset: " .. fish.Preset)
     local before, count = BagCount(fish.ItemId), 0
     local activeAt, restarts, previous = os.time(), 0, fish.Preset
+    local fished = false
     while not S.stopping do
         count = math.max(count, BagCount(fish.ItemId) - before)
         if count >= fish.Missing then break end
@@ -528,8 +527,10 @@ local function FishUntilDone(fish)
         if now >= fish.End + C.BigFishEndGrace then N.Log("Window over: " .. fish.Name); break end
         local presetOk, preset = pcall(SelectedPreset)
         if presetOk and preset ~= previous then N.LogOnly("AutoHook preset: " .. preset); previous = preset end
-        if IsFishing() then
-            activeAt = now
+        if RodOut() then
+            activeAt, fished = now, true
+        elseif fished and now < fish.Start then
+            -- Prep is done and the preset is waiting for the window; leave it alone.
         elseif now - activeAt >= C.BigFishIdleRestart then
             if restarts >= 3 then N.Log("AutoHook stopped fishing for " .. fish.Name); break end
             restarts, activeAt = restarts + 1, now
