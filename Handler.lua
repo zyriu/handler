@@ -1,7 +1,7 @@
 --[=====[
 [[SND Metadata]]
 author: Handler
-version: 0.4.0
+version: 0.4.1
 description: Modular big fish, ocean fishing, GATEs, retainers, inventory cleanup and HoH scheduler
 plugin_dependencies: []
 dependencies: []
@@ -195,7 +195,7 @@ Handler.CFG = {
     GMAlertKillGame = false,
     GMScanInterval = 0.5,
 }
-Handler.VERSION = "0.4.0"
+Handler.VERSION = "0.4.1"
 
 function Handler.ReadSessionToggle(key, fallback)
     local ok, value = pcall(function() return Config.GetBool(key, fallback) end)
@@ -2961,47 +2961,71 @@ end
 
 local function Lower(text) return (tostring(text or ""):lower():match("^%s*(.-)%s*$")) end
 
-local function StageNumber(name, fishName)
-    return tonumber(name:sub(#fishName + 1):match("^%W*(%d+)"))
+-- Position just after the fish name when it appears in `text` as whole words, otherwise nil.
+-- Non-ASCII bytes next to it belong to a longer localized name.
+local function NameEnd(text, fishName)
+    local from = 1
+    while fishName ~= "" do
+        local first, last = text:find(fishName, from, true)
+        if not first then return nil end
+        if not text:sub(first - 1, first - 1):match("[%w'\128-\255]") or first == 1 then
+            if not text:sub(last + 1, last + 1):match("[%w'\128-\255]") then return last + 1, first end
+        end
+        from = first + 1
+    end
 end
 
--- Matches a preset named after the fish (or its item ID), a folder named after it, or staged presets such
--- as "The Ruby Dragon - 1 - Angler Stacks". Returns the first preset's name and the number of stages.
+-- "Fish - 2 - Prep", "Fish + Other - 2 - Prep" or, inside a folder, "2 - Prep".
+local function StageNumber(text, after)
+    local rest = text:sub(after or 1)
+    return tonumber(rest:match("^%W*(%d+)") or rest:match("%-%s*(%d+)"))
+end
+
+-- Finds the presets for a fish, best match first: a preset with exactly its name (or item ID), a folder with
+-- exactly its name, presets starting with it, then a folder or preset with the name anywhere in it, such as
+-- "Skyfrond + Moonmarking Saucer". Returns the first stage's preset name and the number of stages.
 function N.MatchFishPreset(names, itemId, presets, folders)
-    local wanted = { [tostring(itemId)] = true }
-    for _, name in ipairs(names) do if name ~= "" then wanted[Lower(name)] = true end end
+    local wanted, fishNames = { [tostring(itemId)] = true }, {}
+    for _, name in ipairs(names) do
+        local fishName = Lower(name)
+        if fishName ~= "" then wanted[fishName] = true; fishNames[#fishNames + 1] = fishName end
+    end
+    local function Find(name)
+        for _, fishName in ipairs(fishNames) do
+            local after, first = NameEnd(Lower(name), fishName)
+            if after then return after, first end
+        end
+    end
+
     for _, preset in ipairs(presets) do
         if wanted[Lower(preset.name)] then return preset.name, 1 end
     end
 
     local stages = {}
-    for _, folder in ipairs(folders) do
-        if wanted[Lower(folder.name)] and #folder.presets > 0 then
-            for _, name in ipairs(folder.presets) do stages[#stages + 1] = { name = name } end
-            break
+    local function Add(name) stages[#stages + 1] = { name = name, index = #stages, number = StageNumber(Lower(name), (Find(name))) } end
+    local function AddFolder(accept)
+        for _, folder in ipairs(folders) do
+            if #stages == 0 and accept(folder.name) then
+                for _, name in ipairs(folder.presets) do Add(name) end
+            end
         end
     end
-    for _, fishName in ipairs(names) do
-        local prefix = Lower(fishName)
-        if prefix ~= "" then
-            if #stages == 0 then
-                for _, preset in ipairs(presets) do
-                    local name = Lower(preset.name)
-                    -- Non-ASCII bytes after the prefix belong to a longer localized name.
-                    if name:sub(1, #prefix) == prefix and name:sub(#prefix + 1):match("^[^%w'\128-\255]") then
-                        stages[#stages + 1] = { name = preset.name }
-                    end
-                end
-            end
-            for _, stage in ipairs(stages) do
-                if Lower(stage.name):sub(1, #prefix) == prefix then
-                    stage.number = stage.number or StageNumber(Lower(stage.name), prefix)
-                end
-            end
+    AddFolder(function(name) return wanted[Lower(name)] end)
+    if #stages == 0 then
+        for _, preset in ipairs(presets) do
+            local _, first = Find(preset.name)
+            if first == 1 then Add(preset.name) end
         end
+    end
+    if #stages == 0 then AddFolder(Find) end
+    if #stages == 0 then
+        for _, preset in ipairs(presets) do if Find(preset.name) then Add(preset.name) end end
+        -- Without stage numbers these are separate presets that mention the fish, not stages: use the first.
+        local numbered = {}
+        for _, stage in ipairs(stages) do if stage.number then numbered[#numbered + 1] = stage end end
+        stages = #numbered > 0 and numbered or { stages[1] }
     end
     if #stages == 0 then return nil end
-    for i, stage in ipairs(stages) do stage.index = i end
     table.sort(stages, function(a, b)
         local x, y = a.number or math.huge, b.number or math.huge
         if x == y then return a.index < b.index end
@@ -3097,7 +3121,7 @@ local function ReadFish(item, quantity, presets, folders, now)
 
     local preset, stages = N.MatchFishPreset(names, itemId, presets, folders)
     if not preset then
-        WarnOnce("preset:" .. itemId, "No AutoHook preset named after " .. names[#names] .. "; skipping it")
+        WarnOnce("preset:" .. itemId, "No AutoHook preset name contains " .. names[#names] .. "; skipping it")
         return nil
     end
 

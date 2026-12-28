@@ -50,6 +50,24 @@ do
     assert(name == "bobgoblin bass " and stages == 1)
     assert(h.MatchFishPreset({ "Bobgoblin Bass" }, 5, { { name = "5" } }, {}) == "5")
     assert(h.MatchFishPreset({ "Helicoprion" }, 5, { { name = "Helicoprionid" }, { name = "Other" } }, {}) == nil)
+
+    -- The name anywhere in a preset or folder name, as whole words.
+    local saucer = { "Moonmarking Saucer" }
+    local shared = "Skyfrond + Moonmarking Saucer"
+    name, stages = h.MatchFishPreset(saucer, 52002, { { name = "Other" }, { name = shared } }, {})
+    assert(name == shared and stages == 1)
+    assert(h.MatchFishPreset({ "Skyfrond" }, 1, { { name = shared } }, {}) == shared)
+    name = h.MatchFishPreset(saucer, 52002, { { name = shared }, { name = "Moonmarking Saucer" } }, {})
+    assert(name == "Moonmarking Saucer", "an exact name wins")
+    name, stages = h.MatchFishPreset(saucer, 52002, { { name = shared }, { name = "Old Moonmarking Saucer" } }, {})
+    assert(name == shared and stages == 1)
+    name, stages = h.MatchFishPreset(saucer, 52002, { { name = shared .. " - 2 - Catch" }, { name = shared .. " - 1 - Prep" } }, {})
+    assert(name == shared .. " - 1 - Prep" and stages == 2)
+    name, stages = h.MatchFishPreset({ "Skyfrond" }, 1, { { name = shared .. " - 2 - Catch" }, { name = shared .. " - 1 - Prep" } }, {})
+    assert(name == shared .. " - 1 - Prep" and stages == 2)
+    name, stages = h.MatchFishPreset(saucer, 52002, {}, { { name = shared, presets = { "2 - Catch", "1 - Prep" } } })
+    assert(name == "1 - Prep" and stages == 2)
+    assert(h.MatchFishPreset({ "Saucer" }, 9, { { name = "Moonmarking Saucers" }, { name = "XSaucer" } }, {}) == nil)
 end
 
 -- Prep estimate, cap and override.
@@ -249,6 +267,6 @@ end
 -- No matching preset: skipped with a reason.
 do
     local r = run({ noPreset = true })
-    assert(not r.plan and table.concat(r.logs, "\n"):find("No AutoHook preset named after Test Whale", 1, true))
+    assert(not r.plan and table.concat(r.logs, "\n"):find("No AutoHook preset name contains Test Whale", 1, true))
 end
 print("Big fish presets, prep, windows, selection, handoff, restore and aborts passed.")

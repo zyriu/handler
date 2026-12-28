@@ -40,7 +40,7 @@ Set `BigFishPriority` above `0` to have Handler catch the timed fish on your act
 4. Selects your AutoHook preset and starts fishing. AutoHook does the rest, including switching between staged presets.
 5. Stops when the fish is caught or the window is over, restores your AutoHook preset, and returns to the inn.
 
-**Preset names.** The preset, or the folder holding its stages, must be named after the fish (or its item ID): `The Ruby Dragon`, or `The Ruby Dragon - 1 - Angler Stacks`, `The Ruby Dragon - 2 - ...`. Handler starts the lowest-numbered stage; your presets must switch to the later ones and pick the bait. A fish without a matching preset is skipped and named in the log.
+**Preset names.** The preset, or the folder holding its stages, must contain the fish's full name, in any case (or be its item ID): `The Ruby Dragon`, a shared one like `Skyfrond + Moonmarking Saucer`, or `The Ruby Dragon - 1 - Angler Stacks`, `The Ruby Dragon - 2 - ...`. An exact name wins over a partial one. Handler starts the lowest-numbered stage; your presets must switch to the later ones and pick the bait. A fish without a matching preset is skipped and named in the log.
 
 **Prep time** is estimated from the number of stages, intuition fish and mooches, up to 15 minutes. To set it exactly, add the fish to `BigFishPrepOverrides` in `config.lua` (in seconds) and rebuild, or edit the same table in the bundled `Handler.lua`.
 
