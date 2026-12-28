@@ -81,12 +81,10 @@ local function FindStaticMethod(t, name)
     return best
 end
 
--- Resolve plugin interfaces only after all dependencies have loaded.
-function N.InitializeInterfaces()
-    luanet.load_assembly("Dalamud")
-    N.ConditionFlag = assert(luanet.import_type("Dalamud.Game.ClientState.Conditions.ConditionFlag"))
-    local AppDomain = luanet.import_type("System.AppDomain")
-    local assemblies = AppDomain.CurrentDomain:GetAssemblies()
+-- Also called before each GATE: a plugin update during the session leaves the old handles pointing at
+-- the unloaded Saucy, whose runner never ticks.
+function N.ResolveSaucy()
+    local assemblies = luanet.import_type("System.AppDomain").CurrentDomain:GetAssemblies()
     if N.plugins.saucy then
         local saucyAsm, saucyPluginType = nil, nil
         local bindingOk, staticAllFlags = pcall(function()
@@ -157,6 +155,15 @@ function N.InitializeInterfaces()
             if mapOk and map then N.GatePhaseNames = map end
         end
     end
+end
+
+-- Resolve plugin interfaces only after all dependencies have loaded.
+function N.InitializeInterfaces()
+    luanet.load_assembly("Dalamud")
+    N.ConditionFlag = assert(luanet.import_type("Dalamud.Game.ClientState.Conditions.ConditionFlag"))
+    local AppDomain = luanet.import_type("System.AppDomain")
+    local assemblies = AppDomain.CurrentDomain:GetAssemblies()
+    N.ResolveSaucy()
     -- Watch for trips started outside Handler even when scheduled fishing is disabled.
     if not N.plugins.autohook then return end
     local ahAsm, ahCfgType = nil, nil

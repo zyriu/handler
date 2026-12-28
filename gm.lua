@@ -234,6 +234,7 @@ function N.EmergencyStopPlugins()
         S.ownsGate = false
     end)
     if N.RestoreSaucySettings then pcall(N.RestoreSaucySettings) end
+    if N.StopBigFish then pcall(N.StopBigFish) end
     pcall(function()
         if (N.plugins and N.plugins.autohook) or C.EnableFishing then
             if N.SetAutoHookOcean then N.SetAutoHookOcean(false) end

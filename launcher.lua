@@ -1,11 +1,18 @@
 --[=====[
 [[SND Metadata]]
 author: Handler
-version: 0.3.7
-description: Modular ocean fishing, GATEs, retainers, inventory cleanup and HoH scheduler
+version: 0.4.0
+description: Modular big fish, ocean fishing, GATEs, retainers, inventory cleanup and HoH scheduler
 plugin_dependencies: []
 dependencies: []
 configs:
+  BigFishPriority:
+    section: Activities
+    description: Priority for timed fish on your GatherBuddy Reborn auto-gather list, caught with your own AutoHook presets (1 is highest, 0 disables).
+    type: int
+    default: 0
+    min: 0
+    max: 9
   GatesPriority:
     section: Activities
     description: Priority for GATEs (1 is highest, 0 disables).

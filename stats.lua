@@ -8,7 +8,16 @@ function N.ResetStats()
         fishingReturned=0, fishingMissed=0, quickExplorations=0,
         previousRetainerTasks=nil, retainerCountPartial=false,
         cleanupRuns=0, gmAlerts=0,
+        bigFishAttempts=0, bigFishCaught=0, bigFishNames={}, gateMissReasons={},
         breaks=0, breakSeconds=0, reported=false }
+end
+function N.RecordGateMiss(reason)
+    local s=N.stats
+    s.gateMissed=s.gateMissed+1
+    for _,entry in ipairs(s.gateMissReasons) do
+        if entry.reason==reason then entry.count=entry.count+1; return end
+    end
+    s.gateMissReasons[#s.gateMissReasons+1]={reason=reason,count=1}
 end
 function N.RecordHoHResult(result, died)
     local s=N.stats
@@ -79,6 +88,15 @@ function N.Report()
         string.format("HoH: %d hoards / %d resolved runs (%.1f%%), %.1f hoards/h overall",s.hohFound,s.hohRuns,rate,perHour),
         string.format("Breaks: %d, time %s",s.breaks,Duration(s.breakSeconds))
     }
+    if #s.gateMissReasons > 0 then
+        local reasons={}
+        for _,entry in ipairs(s.gateMissReasons) do reasons[#reasons+1]=entry.reason.." x"..entry.count end
+        table.insert(lines,4,"GATE misses: "..table.concat(reasons,"; "))
+    end
+    if s.bigFishAttempts > 0 then
+        local names=#s.bigFishNames>0 and " ("..table.concat(s.bigFishNames,", ")..")" or ""
+        lines[#lines+1]=string.format("Big fish caught: %d in %d windows%s",s.bigFishCaught,s.bigFishAttempts,names)
+    end
     if s.cleanupRuns > 0 then
         lines[#lines+1]=string.format("Inventory cleanup runs: %d",s.cleanupRuns)
     end

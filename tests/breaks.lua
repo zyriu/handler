@@ -29,7 +29,7 @@ local function makeEnv(startNow, territory)
     }
     env.InstancedContent = { DeepDungeon = { IsActive = false } }
     local function loadModule(file) assert(loadfile(file, "t", env))() end
-    for _, file in ipairs({"config", "core", "stats", "gm", "achievements", "breaks", "cleanup", "retainers", "fishing", "gates", "hoh", "scheduler"}) do
+    for _, file in ipairs({"config", "core", "stats", "gm", "achievements", "breaks", "cleanup", "retainers", "fishing", "bigfish", "gates", "hoh", "scheduler"}) do
         loadModule(file .. ".lua")
     end
     local h = env.Handler

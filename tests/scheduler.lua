@@ -34,7 +34,7 @@ local function session(settings, plugins, now, afterRun, territory, territoryUse
     end }
     env.IPC = { AutoHook = { SetPluginState = function() end }, Lifestream = { IsBusy = function() return false end } }
     local function loadModule(file) assert(loadfile(file, "t", env))() end
-    for _, file in ipairs({"config", "core", "stats", "gm", "achievements", "breaks", "cleanup", "retainers", "fishing", "gates", "hoh"}) do
+    for _, file in ipairs({"config", "core", "stats", "gm", "achievements", "breaks", "cleanup", "retainers", "fishing", "bigfish", "gates", "hoh"}) do
         loadModule(file .. ".lua")
     end
     local h = env.Handler
@@ -185,6 +185,7 @@ do
     hInn.Start()
     assert(ranInn[1] == "Fishing" and not hInn.AtInn())
 
+    hInn.state.stopping = false -- the finished session above stopped the scheduler
     hInn.CFG.EnableFishing, hInn.CFG.EnableRetainers = true, true
     hInn.state.lastFishing = -1
     ipcInn.AutoRetainer.AreAnyRetainersAvailableForCurrentChara = function() return true end
@@ -311,6 +312,20 @@ do
     assert(hRetry.ReturnToInn(true) == false and enqueued == 3)
     local ok, err = pcall(hRetry.ReturnToInn)
     assert(not ok and tostring(err):find("Timeout: Return to inn", 1, true))
+end
+
+-- A protected big fish window passes over lower-ranked timed events that would run into it.
+do
+    local hFish = session(choices(1, 2), both, 1000)
+    hFish.CFG.EnableBigFish, hFish.CFG.EnableGates, hFish.CFG.EnableBreaks = true, true, false
+    local fish = { key = "BigFish", plan = function() return { ReadyAt = 1400, ReserveAt = 1400, Protect = true } end }
+    local gateEnds = 1500
+    local gate = { key = "Gates", plan = function() return { ReadyAt = 1000, ReserveAt = 970, EndsBy = gateEnds } end }
+    assert(hFish.ChooseActivity({ fish, gate }, 1000) == nil)
+    assert(hFish.ChooseActivity({ gate, fish }, 1000) == gate)
+    gateEnds = 1390
+    assert(hFish.ChooseActivity({ fish, gate }, 1000) == gate)
+    assert(hFish.ChooseActivity({ fish, gate }, 1400) == fish)
 end
 
 -- Exercise filling a timed gap, using a conservative departure when HoH changes territory.

@@ -12,7 +12,8 @@ end
 function N.PlanFishing(now)
     local travel = N.AtInn() and 0 or C.InnTravelBudget
     local slot = N.NextFishing(now + travel)
-    return { Slot = slot, ReadyAt = slot - travel, ReserveAt = slot - C.InnTravelBudget }
+    return { Slot = slot, ReadyAt = slot - travel, ReserveAt = slot - C.InnTravelBudget,
+        EndsBy = slot + C.FishingLatest + C.FishingVoyage }
 end
 
 function N.RunFishing(slot)

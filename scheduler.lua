@@ -19,6 +19,7 @@ function N.Stop()
         S.ownsGate = false
     end
     if N.RestoreSaucySettings then pcall(N.RestoreSaucySettings) end
+    if N.StopBigFish then pcall(N.StopBigFish) end
     if C.EnableFishing then
         pcall(function()
             if not N.FishingRunning() then
@@ -51,6 +52,8 @@ end
 
 -- This order breaks ties and supplies the default priorities (1 is highest, 0 disables).
 local activities = {
+    { key = "BigFish", label = "Big Fish", plugins = {"GatherBuddyReborn", "AutoHook", "Lifestream"},
+      plan = N.PlanBigFish, run = N.RunBigFish },
     { key = "Gates", label = "GATEs", plugins = {"Saucy", "MappingTheRealm", "vnavmesh"},
       plan = N.PlanGate, run = N.RunGate },
     { key = "Fishing", label = "Ocean Fishing", plugins = {"AutoHook", "Lifestream", "vnavmesh"}, plan = N.PlanFishing,
@@ -87,9 +90,13 @@ local function SessionActivities()
 end
 
 local function CheckPlugins(ordered)
-    N.plugins = {}
+    N.plugins, N.pluginVersions = {}, {}
     for plugin in luanet.each(Svc.PluginInterface.InstalledPlugins) do
-        if plugin.IsLoaded then N.plugins[tostring(plugin.InternalName):lower()] = true end
+        if plugin.IsLoaded then
+            local name = tostring(plugin.InternalName):lower()
+            N.plugins[name] = true
+            N.pluginVersions[name] = tostring(plugin.Version)
+        end
     end
     for _, activity in ipairs(ordered) do
         for _, name in ipairs(activity.plugins) do
@@ -109,7 +116,8 @@ local function BreakReady(now, deadline)
 end
 
 -- Timed events compete when ready. Filler must finish before the next higher-ranked departure.
--- Breaks never overlap any enabled timed event (GATE or ocean fishing), regardless of priority order.
+-- Breaks never overlap any enabled timed event (big fish, GATE or ocean fishing), regardless of priority order.
+-- Big fish windows are rare, so a lower-ranked timed event that would run into one is passed over.
 function N.ChooseActivity(ordered, now)
     local plans = {}
     local breakDeadline = math.huge
@@ -124,13 +132,16 @@ function N.ChooseActivity(ordered, now)
             end
         end
     end
-    local reserveAt = math.huge
+    local reserveAt, protectAt = math.huge, math.huge
     for i, activity in ipairs(ordered) do
         local plan = plans[i]
         if plan then
             if plan.ReadyAt then
-                if now >= plan.ReadyAt then return activity, plan end
-                reserveAt = math.min(reserveAt, plan.ReserveAt)
+                if (plan.EndsBy or now) <= protectAt then
+                    if now >= plan.ReadyAt then return activity, plan end
+                    reserveAt = math.min(reserveAt, plan.ReserveAt)
+                    if plan.Protect then protectAt = math.min(protectAt, plan.ReserveAt) end
+                end
             elseif now + plan.Duration + C.SafetyBuffer <= reserveAt then
                 if BreakReady(now, breakDeadline) then return rest, { Deadline = breakDeadline } end
                 if reserveAt < math.huge then plan.Deadline = reserveAt end
@@ -161,6 +172,7 @@ function N.Start()
     assert(not N.FishingRunning(), "AutoHook already running a trip")
     assert(not N.GateRunning(), "Saucy GATE runner already active")
     assert(not N.ARBusy(), "AutoRetainer already busy")
+    N.InitializeBigFish()
     if N.plugins.autoretainer then
         assert(not IPC.AutoRetainer.GetMultiModeEnabled(), "Disable AutoRetainer multi-mode")
     end

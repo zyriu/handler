@@ -194,6 +194,41 @@ do
     assert(h.GatePhase() == "Resume")
 end
 
+-- 3b. VIP card errands and changed waiting texts are not GATE participation, and misses are grouped by reason.
+do
+    local h, logs, setNow, getNow = makeEnv()
+    setNow(1150)
+    h.ConfigureSaucyIdle, h.RestoreSaucySettings = function() end, function() end
+    h.GoToGoldSaucer = function() return true end
+    local running, phase = false, "Waiting"
+    local seen = {}
+    h.GateRunning = function() return running end
+    h.GatePhase = function()
+        local t = getNow()
+        phase = t < 1190 and "Waiting" or t < 1215 and "VipCard" or t < 1220 and "Waiting"
+            or t < 1230 and "Travel" or t < 1260 and "Playing" or t < 1262 and "Resume" or "Waiting"
+        seen[phase] = true
+        return phase
+    end
+    h.GateStatus = function()
+        -- The waiting text differs from the one at the start, as after a trip away.
+        return phase == "VipCard" and "Running" or phase == "Waiting" and getNow() >= 1190 and "Going back" or phase
+    end
+    h.GateStart, h.GateStop = "start", "stop"
+    h.InvokeGateMethod = function(m) running = m == "start"; return true end
+    h.RunGate({ Slot = 1200, Name = "AirForceOne" })
+    assert(seen.VipCard and h.stats.gateFinished == 1 and h.stats.gateMissed == 0, table.concat(logs, "\n"))
+
+    h.InvokeGateMethod = function() return false end
+    h.pluginVersions = { saucy = "2.3.0.1" }
+    for _ = 1, 2 do setNow(1150); h.RunGate({ Slot = 1200, Name = "AirForceOne" }) end
+    h.SaucyPlays = function() return false end
+    h.RunGate({ Slot = 1200, Name = "WindBlows" })
+    assert(h.stats.gateMissed == 3 and #h.stats.gateMissReasons == 2)
+    assert(h.stats.gateMissReasons[1].count == 2)
+    assert(table.concat(logs, "\n"):find("Saucy 2.3.0.1", 1, true))
+end
+
 -- 4. RunGate invokes Start(onlyTournaments=false), tracks phases through Resume, stops Saucy, and restores settings.
 do
     local h, logs, setNow, getNow = makeEnv()

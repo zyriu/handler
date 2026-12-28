@@ -1,11 +1,18 @@
 --[=====[
 [[SND Metadata]]
 author: Handler
-version: 0.3.7
-description: Modular ocean fishing, GATEs, retainers, inventory cleanup and HoH scheduler
+version: 0.4.0
+description: Modular big fish, ocean fishing, GATEs, retainers, inventory cleanup and HoH scheduler
 plugin_dependencies: []
 dependencies: []
 configs:
+  BigFishPriority:
+    section: Activities
+    description: Priority for timed fish on your GatherBuddy Reborn auto-gather list, caught with your own AutoHook presets (1 is highest, 0 disables).
+    type: int
+    default: 0
+    min: 0
+    max: 9
   GatesPriority:
     section: Activities
     description: Priority for GATEs (1 is highest, 0 disables).
@@ -94,10 +101,12 @@ configs:
 -- All timing budgets are in seconds.
 Handler = Handler or {}
 Handler.CFG = {
+    BigFishPriority = 0, -- opt-in
     GatesPriority = 1,
     FishingPriority = 2,
     RetainersPriority = 3,
     HoHPriority = 4,
+    EnableBigFish = false,
     EnableFishing = true,
     EnableGates = true,
     EnableRetainers = true,
@@ -125,6 +134,23 @@ Handler.CFG = {
     WindLead = 20,
     FishingLatest = 780,
     FishingTimeout = 3600,
+    FishingVoyage = 1620, -- boarding queue, voyage and return
+    GateDuration = 300,   -- play time and exit after entry closes
+    BigFishTravel = 120,          -- expected trip to the fishing spot
+    BigFishTravelTimeout = 360,
+    BigFishRetry = 60,
+    BigFishRefresh = 60,          -- how often the GBR list is read again
+    BigFishMinWindow = 60,        -- skip windows with less time left than this
+    BigFishEndGrace = 10,
+    BigFishIdleRestart = 45,
+    -- Prep before the window is estimated from the preset stages and intuition fish.
+    BigFishBasePrep = 60,
+    BigFishStagePrep = 240,       -- per AutoHook preset stage before the last
+    BigFishPredatorPrep = 45,     -- per intuition fish
+    BigFishMoochPrep = 60,
+    BigFishMaxPrep = 900,
+    -- Exact prep in seconds by fish name or item ID, for example { ["The Ruby Dragon"] = 720 }.
+    BigFishPrepOverrides = {},
     RetainerBudget = 70,
     RetainerTimeout = 180,
     RetainerRetry = 300,
@@ -169,7 +195,7 @@ Handler.CFG = {
     GMAlertKillGame = false,
     GMScanInterval = 0.5,
 }
-Handler.VERSION = "0.3.7"
+Handler.VERSION = "0.4.0"
 
 function Handler.ReadSessionToggle(key, fallback)
     local ok, value = pcall(function() return Config.GetBool(key, fallback) end)
@@ -272,12 +298,10 @@ local function FindStaticMethod(t, name)
     return best
 end
 
--- Resolve plugin interfaces only after all dependencies have loaded.
-function N.InitializeInterfaces()
-    luanet.load_assembly("Dalamud")
-    N.ConditionFlag = assert(luanet.import_type("Dalamud.Game.ClientState.Conditions.ConditionFlag"))
-    local AppDomain = luanet.import_type("System.AppDomain")
-    local assemblies = AppDomain.CurrentDomain:GetAssemblies()
+-- Also called before each GATE: a plugin update during the session leaves the old handles pointing at
+-- the unloaded Saucy, whose runner never ticks.
+function N.ResolveSaucy()
+    local assemblies = luanet.import_type("System.AppDomain").CurrentDomain:GetAssemblies()
     if N.plugins.saucy then
         local saucyAsm, saucyPluginType = nil, nil
         local bindingOk, staticAllFlags = pcall(function()
@@ -348,6 +372,15 @@ function N.InitializeInterfaces()
             if mapOk and map then N.GatePhaseNames = map end
         end
     end
+end
+
+-- Resolve plugin interfaces only after all dependencies have loaded.
+function N.InitializeInterfaces()
+    luanet.load_assembly("Dalamud")
+    N.ConditionFlag = assert(luanet.import_type("Dalamud.Game.ClientState.Conditions.ConditionFlag"))
+    local AppDomain = luanet.import_type("System.AppDomain")
+    local assemblies = AppDomain.CurrentDomain:GetAssemblies()
+    N.ResolveSaucy()
     -- Watch for trips started outside Handler even when scheduled fishing is disabled.
     if not N.plugins.autohook then return end
     local ahAsm, ahCfgType = nil, nil
@@ -708,7 +741,16 @@ function N.ResetStats()
         fishingReturned=0, fishingMissed=0, quickExplorations=0,
         previousRetainerTasks=nil, retainerCountPartial=false,
         cleanupRuns=0, gmAlerts=0,
+        bigFishAttempts=0, bigFishCaught=0, bigFishNames={}, gateMissReasons={},
         breaks=0, breakSeconds=0, reported=false }
+end
+function N.RecordGateMiss(reason)
+    local s=N.stats
+    s.gateMissed=s.gateMissed+1
+    for _,entry in ipairs(s.gateMissReasons) do
+        if entry.reason==reason then entry.count=entry.count+1; return end
+    end
+    s.gateMissReasons[#s.gateMissReasons+1]={reason=reason,count=1}
 end
 function N.RecordHoHResult(result, died)
     local s=N.stats
@@ -779,6 +821,15 @@ function N.Report()
         string.format("HoH: %d hoards / %d resolved runs (%.1f%%), %.1f hoards/h overall",s.hohFound,s.hohRuns,rate,perHour),
         string.format("Breaks: %d, time %s",s.breaks,Duration(s.breakSeconds))
     }
+    if #s.gateMissReasons > 0 then
+        local reasons={}
+        for _,entry in ipairs(s.gateMissReasons) do reasons[#reasons+1]=entry.reason.." x"..entry.count end
+        table.insert(lines,4,"GATE misses: "..table.concat(reasons,"; "))
+    end
+    if s.bigFishAttempts > 0 then
+        local names=#s.bigFishNames>0 and " ("..table.concat(s.bigFishNames,", ")..")" or ""
+        lines[#lines+1]=string.format("Big fish caught: %d in %d windows%s",s.bigFishCaught,s.bigFishAttempts,names)
+    end
     if s.cleanupRuns > 0 then
         lines[#lines+1]=string.format("Inventory cleanup runs: %d",s.cleanupRuns)
     end
@@ -1040,6 +1091,7 @@ function N.EmergencyStopPlugins()
         S.ownsGate = false
     end)
     if N.RestoreSaucySettings then pcall(N.RestoreSaucySettings) end
+    if N.StopBigFish then pcall(N.StopBigFish) end
     pcall(function()
         if (N.plugins and N.plugins.autohook) or C.EnableFishing then
             if N.SetAutoHookOcean then N.SetAutoHookOcean(false) end
@@ -2739,7 +2791,8 @@ end
 function N.PlanFishing(now)
     local travel = N.AtInn() and 0 or C.InnTravelBudget
     local slot = N.NextFishing(now + travel)
-    return { Slot = slot, ReadyAt = slot - travel, ReserveAt = slot - C.InnTravelBudget }
+    return { Slot = slot, ReadyAt = slot - travel, ReserveAt = slot - C.InnTravelBudget,
+        EndsBy = slot + C.FishingLatest + C.FishingVoyage }
 end
 
 function N.RunFishing(slot)
@@ -2803,6 +2856,560 @@ end
 end)()
 
 -- ============================================================
+-- Module: bigfish.lua
+-- ============================================================
+;(function()
+-- Big fish: GatherBuddy Reborn supplies the list, windows and travel; the user's own AutoHook presets catch.
+local N = Handler
+local C = N.CFG
+local S = N.state
+
+local GBR = "GatherBuddyReborn."
+local OWNER = "Handler"
+local PRECOG, USE_AUTOHOOK = "autogather.TimedNodePrecog", "autogather.UseAutoHook"
+local PRECOG_IPC_MAX = 600 -- GBR clamps the setting to this through its IPC
+local QUIT, REST = 299, 37047
+local BOOL, STRING, INT, VOID = "System.Boolean", "System.String", "System.Int32", "System.Object"
+
+local F = {}          -- reflection handles, resolved by InitializeBigFish
+local cache = { at = -math.huge, entries = {} }
+local caught, skipUntil, failures, warned = {}, {}, {}, {}
+
+local function WarnOnce(key, message)
+    if warned[key] then return end
+    warned[key] = true
+    N.Log(message)
+end
+
+-- Plugin access ------------------------------------------------------------------------------------------
+
+local function MethodNamed(t, name, accept)
+    for m in luanet.each(t:GetMethods()) do
+        if tostring(m.Name) == name and accept(m) then return m end
+    end
+end
+
+local function ObjectArray(...)
+    local values = table.pack(...)
+    local args = luanet.import_type("System.Array").CreateInstance(N.FindType("System.Object"), values.n)
+    for i = 1, values.n do args:SetValue(values[i], i - 1) end
+    return args
+end
+
+-- SND has no module for GBR and lacks some AutoHook calls, so use Dalamud's IPC directly.
+function N.CallIpc(name, returnType, argTypes, ...)
+    local count = #argTypes + 1
+    local types = luanet.import_type("System.Array").CreateInstance(N.FindType("System.Type"), count)
+    for i, typeName in ipairs(argTypes) do types:SetValue(N.FindType(typeName), i - 1) end
+    types:SetValue(N.FindType(returnType), count - 1)
+    local pluginInterface = Svc.PluginInterface
+    local factory = assert(MethodNamed(pluginInterface:GetType(), "GetIpcSubscriber", function(m)
+        return m.IsGenericMethodDefinition and m:GetGenericArguments().Length == count and m:GetParameters().Length == 1
+    end), "Dalamud IPC unavailable")
+    local gate = factory:MakeGenericMethod(types):Invoke(pluginInterface, ObjectArray(name))
+    local invoke = gate:GetType():GetMethod(returnType == VOID and "InvokeAction" or "InvokeFunc")
+    return invoke:Invoke(gate, ObjectArray(...))
+end
+
+local function SetGbrTemporary(path, value)
+    return N.CallIpc(GBR .. "Config.SetTemporary", BOOL, { STRING, STRING, STRING }, OWNER, path, tostring(value)) == true
+end
+
+local function SetGbr(path, value)
+    return N.CallIpc(GBR .. "Config.Set", BOOL, { STRING, STRING }, path, tostring(value)) == true
+end
+
+local function GbrStatic(name)
+    return assert(F.gbr:GetProperty(name), "GatherBuddy." .. name .. " unavailable"):GetValue(nil)
+end
+
+local function ResolveGbr()
+    F.gbr = N.FindType("GatherBuddy.GatherBuddy")
+    assert(GbrStatic("GatherListsManager"), "GatherBuddy Reborn is still loading")
+    F.nextUptime = assert(MethodNamed(N.FindType("GatherBuddy.Plugin.UptimeManager"), "NextUptime",
+        function(m) return m.IsStatic end), "GBR NextUptime unavailable")
+    F.totalCount = MethodNamed(N.FindType("GatherBuddy.AutoGather.Extensions.GatherableExtensions"), "GetTotalCount",
+        function(m) return m:GetParameters().Length == 2 end)
+end
+
+function N.InitializeBigFish()
+    cache = { at = -math.huge, entries = {} }
+    caught, skipUntil, failures, warned = {}, {}, {}, {}
+    if not C.EnableBigFish then return end
+    local ok, err = pcall(function()
+        assert(N.AutoHookConfigType, "AutoHook configuration unavailable")
+        ResolveGbr()
+        assert(N.CallIpc(GBR .. "IsAutoGatherEnabled", BOOL, {}) == false, "GBR auto-gather is already running")
+    end)
+    if not ok then
+        C.EnableBigFish = false
+        N.Log("Big Fish disabled for this session: " .. tostring(err))
+    end
+end
+
+local function BagCount(itemId)
+    local count = Inventory.GetItemCount(itemId)
+    local ok, collectables = pcall(function() return Inventory.GetCollectableItemCount(itemId, 1) end)
+    return count + (ok and tonumber(collectables) or 0)
+end
+
+-- Presets ------------------------------------------------------------------------------------------------
+
+local function HookPresets()
+    return N.AutoHookConfigType:GetProperty("C"):GetValue(nil).HookPresets
+end
+
+local function Lower(text) return (tostring(text or ""):lower():match("^%s*(.-)%s*$")) end
+
+local function StageNumber(name, fishName)
+    return tonumber(name:sub(#fishName + 1):match("^%W*(%d+)"))
+end
+
+-- Matches a preset named after the fish (or its item ID), a folder named after it, or staged presets such
+-- as "The Ruby Dragon - 1 - Angler Stacks". Returns the first preset's name and the number of stages.
+function N.MatchFishPreset(names, itemId, presets, folders)
+    local wanted = { [tostring(itemId)] = true }
+    for _, name in ipairs(names) do if name ~= "" then wanted[Lower(name)] = true end end
+    for _, preset in ipairs(presets) do
+        if wanted[Lower(preset.name)] then return preset.name, 1 end
+    end
+
+    local stages = {}
+    for _, folder in ipairs(folders) do
+        if wanted[Lower(folder.name)] and #folder.presets > 0 then
+            for _, name in ipairs(folder.presets) do stages[#stages + 1] = { name = name } end
+            break
+        end
+    end
+    for _, fishName in ipairs(names) do
+        local prefix = Lower(fishName)
+        if prefix ~= "" then
+            if #stages == 0 then
+                for _, preset in ipairs(presets) do
+                    local name = Lower(preset.name)
+                    -- Non-ASCII bytes after the prefix belong to a longer localized name.
+                    if name:sub(1, #prefix) == prefix and name:sub(#prefix + 1):match("^[^%w'\128-\255]") then
+                        stages[#stages + 1] = { name = preset.name }
+                    end
+                end
+            end
+            for _, stage in ipairs(stages) do
+                if Lower(stage.name):sub(1, #prefix) == prefix then
+                    stage.number = stage.number or StageNumber(Lower(stage.name), prefix)
+                end
+            end
+        end
+    end
+    if #stages == 0 then return nil end
+    for i, stage in ipairs(stages) do stage.index = i end
+    table.sort(stages, function(a, b)
+        local x, y = a.number or math.huge, b.number or math.huge
+        if x == y then return a.index < b.index end
+        return x < y
+    end)
+    return stages[1].name, #stages
+end
+
+local function ReadPresets()
+    local presets, folders, byId = {}, {}, {}
+    local config = HookPresets()
+    for preset in luanet.each(config.CustomPresets) do
+        local entry = { name = tostring(preset.PresetName) }
+        presets[#presets + 1] = entry
+        byId[tostring(preset.UniqueId)] = entry.name
+    end
+    for folder in luanet.each(config.Folders) do
+        local entry = { name = tostring(folder.FolderName), presets = {} }
+        for id in luanet.each(folder.PresetIds) do
+            local name = byId[tostring(id)]
+            if name then entry.presets[#entry.presets + 1] = name end
+        end
+        folders[#folders + 1] = entry
+    end
+    return presets, folders
+end
+
+-- Prep time in seconds: a configured value, or an estimate from the preset stages and intuition fish.
+function N.FishPrepTime(names, itemId, stages, predators, mooches)
+    local overrides = C.BigFishPrepOverrides or {}
+    local override = overrides[itemId]
+    for key, seconds in pairs(overrides) do
+        for _, name in ipairs(names) do
+            if override == nil and Lower(key) == Lower(name) then override = seconds end
+        end
+    end
+    if tonumber(override) then return math.max(0, math.floor(override)) end
+    local estimate = math.max((stages - 1) * C.BigFishStagePrep, predators * C.BigFishPredatorPrep)
+    if mooches > 0 then estimate = estimate + C.BigFishMoochPrep end
+    return math.min(C.BigFishBasePrep + estimate, C.BigFishMaxPrep)
+end
+
+-- Windows ------------------------------------------------------------------------------------------------
+
+-- First usable window as { start, finish } in Unix seconds. `uptime(who, afterMs)` returns raw milliseconds.
+-- Like GBR, the start also waits for intuition and mooch fish, because GBR will not travel before that.
+function N.NextFishWindow(uptime, fish, helpers, nowMs, notBefore)
+    local after = math.max(nowMs, (notBefore or 0) * 1000)
+    for _ = 1, 12 do
+        local first, last = uptime(fish, after)
+        if last <= first then return nil end
+        local start, helperEnd = first, last
+        for _, helper in ipairs(helpers) do
+            local from, to = uptime(helper, math.max(after, first))
+            start, helperEnd = math.max(start, from), math.min(helperEnd, to)
+        end
+        if start <= 0 and helperEnd >= math.maxinteger then return nil, "always" end
+        -- A fish that is always up is limited only by its intuition or mooch fish.
+        local finish = last < math.maxinteger and last or helperEnd
+        if helperEnd > start and finish - math.max(start, after) >= C.BigFishMinWindow * 1000 then
+            return { start = math.ceil(start / 1000), finish = math.floor(finish / 1000) }
+        end
+        if finish <= after then return nil end
+        after = finish + 1000
+    end
+end
+
+local function UptimeReader(territory)
+    local serverTime = GbrStatic("Time").ServerTime
+    local base = serverTime.Time
+    return function(fish, afterMs)
+        local stamp = serverTime:AddSeconds(math.max(0, math.ceil((afterMs - base) / 1000)))
+        local interval = F.nextUptime:Invoke(nil, ObjectArray(fish, territory, stamp))
+        return interval.Start.Time, interval.End.Time
+    end, base
+end
+
+local function ReadFish(item, quantity, presets, folders, now)
+    local itemId = math.floor(tonumber(item.ItemId))
+    if item.IsSpearFish or item.OceanFish then return nil end
+    local name = tostring(item.Name)
+    local names = { name }
+    pcall(function()
+        local localized = tostring(item.Name[GbrStatic("Language")])
+        if localized ~= name then names[2] = localized end
+    end)
+
+    local ok, have = pcall(function() return F.totalCount:Invoke(nil, ObjectArray(item, true)) end)
+    have = ok and tonumber(have) or BagCount(itemId)
+    -- Fish desynthesized or handed in after the catch still count for this session.
+    local missing = quantity - math.max(have, caught[itemId] or 0)
+    if missing <= 0 then return nil end
+
+    local preset, stages = N.MatchFishPreset(names, itemId, presets, folders)
+    if not preset then
+        WarnOnce("preset:" .. itemId, "No AutoHook preset named after " .. names[#names] .. "; skipping it")
+        return nil
+    end
+
+    local helpers, predators, mooches = {}, 0, 0
+    for predator in luanet.each(item.Predators) do
+        helpers[#helpers + 1] = predator.Item1
+        predators = predators + (tonumber(predator.Item2) or 1)
+    end
+    for mooch in luanet.each(item.Mooches) do
+        helpers[#helpers + 1] = mooch
+        mooches = mooches + 1
+    end
+
+    local best, always
+    for spot in luanet.each(item.FishingSpots) do
+        if not spot.Spearfishing then
+            local uptime, nowMs = UptimeReader(spot.Territory)
+            local window, reason = N.NextFishWindow(uptime, item, helpers, nowMs,
+                math.max(now, skipUntil[itemId] or 0))
+            always = always or reason == "always"
+            if window and (not best or window.start < best.start) then best = window end
+        end
+    end
+    if not best then
+        WarnOnce("window:" .. itemId, names[#names] .. (always and " is always available, so it has no window to schedule; skipping it"
+            or " has no upcoming window known to GBR; skipping it"))
+        return nil
+    end
+    return {
+        ItemId = itemId, Name = names[#names], Preset = preset, Missing = missing,
+        Prep = N.FishPrepTime(names, itemId, stages, predators, mooches),
+        Start = best.start, End = best.finish,
+    }
+end
+
+local function ReadEntries(now)
+    local presets, folders = ReadPresets()
+    local entries = {}
+    for active in luanet.each(GbrStatic("GatherListsManager").ActiveItems) do
+        local item, quantity = active.Item1, tonumber(active.Item2)
+        if tostring(item:GetType().Name) == "Fish" then
+            local ok, entry = pcall(ReadFish, item, quantity, presets, folders, now)
+            if ok then
+                entries[#entries + 1] = entry
+            else
+                local id = tostring(item.ItemId)
+                WarnOnce("read:" .. id, "Could not read fish " .. id .. " from GBR: " .. tostring(entry))
+            end
+        end
+    end
+    return entries
+end
+
+-- Scheduling ---------------------------------------------------------------------------------------------
+
+-- Among fish that are ready, the one whose window closes first; otherwise the next departure.
+function N.ChooseFish(entries, now)
+    local best, bestReady
+    for _, fish in ipairs(entries) do
+        local remaining = fish.End - math.max(fish.Start, now + C.BigFishTravel)
+        if now >= (skipUntil[fish.ItemId] or 0) and remaining >= C.BigFishMinWindow then
+            local readyAt = fish.Start - fish.Prep - C.BigFishTravel
+            local ready, bestIsReady = now >= readyAt, best and now >= bestReady
+            local better = not best
+            if best and ready ~= bestIsReady then better = ready
+            elseif best and ready then better = fish.End < best.End
+            elseif best then better = readyAt < bestReady end
+            if better then best, bestReady = fish, readyAt end
+        end
+    end
+    return best, bestReady
+end
+
+function N.PlanBigFish(now)
+    if now - cache.at >= C.BigFishRefresh then
+        cache.at = now
+        local ok, result = pcall(ReadEntries, now)
+        if not ok then
+            -- The handles go stale when GBR reloads.
+            ok, result = pcall(function() ResolveGbr(); return ReadEntries(now) end)
+        end
+        cache.entries = ok and result or {}
+        if ok then
+            warned.list = nil
+        else
+            WarnOnce("list", "Could not read the GBR auto-gather list: " .. tostring(result))
+        end
+    end
+    local fish, readyAt = N.ChooseFish(cache.entries, now)
+    local key = fish and (fish.ItemId .. ":" .. fish.Start) or "None"
+    if key ~= S.previousFishPlan then
+        S.previousFishPlan = key
+        if fish then
+            N.Log(string.format("Next big fish: %s, window %s-%s | Departure by %s (prep %d min) | Preset: %s", fish.Name,
+                N.FormatTime(fish.Start), N.FormatTime(fish.End), N.FormatTime(readyAt), math.ceil(fish.Prep / 60), fish.Preset))
+        end
+    end
+    if not fish then return nil end
+    return { Fish = fish, ReadyAt = readyAt, ReserveAt = readyAt, Protect = true }
+end
+
+-- Travel -------------------------------------------------------------------------------------------------
+
+local function AutoGatherConfig() return GbrStatic("Config").AutoGatherConfig end
+
+-- GBR treats a timed fish as available this many seconds early, which makes it travel before the window.
+local function SetPrecog(seconds)
+    seconds = math.max(0, math.ceil(seconds))
+    assert(SetGbrTemporary(PRECOG, math.min(seconds, PRECOG_IPC_MAX)), "GBR rejected the early-arrival setting")
+    if seconds > PRECOG_IPC_MAX then AutoGatherConfig().TimedNodePrecog = seconds end
+end
+
+local function RestoreGbr()
+    if S.ownsGbr then
+        pcall(function() N.CallIpc(GBR .. "AutoGather.Stop", BOOL, {}) end)
+        S.ownsGbr = false
+    end
+    local saved = S.gbrSaved
+    if not saved then return end
+    S.gbrSaved = nil
+    local ok, err = pcall(function()
+        -- GBR only restores an override whose current value is the one it applied.
+        local config = AutoGatherConfig()
+        if config.TimedNodePrecog > PRECOG_IPC_MAX then config.TimedNodePrecog = PRECOG_IPC_MAX end
+        pcall(function() N.CallIpc(GBR .. "Config.ClearTemporary", INT, { STRING }, OWNER) end)
+        -- If GBR saved its settings meanwhile it dropped the override and stored the value; Set stores the right one.
+        if config.TimedNodePrecog ~= saved.precog then SetGbr(PRECOG, saved.precog) end
+        if config.UseAutoHook ~= saved.useAutoHook then SetGbr(USE_AUTOHOOK, saved.useAutoHook) end
+    end)
+    if not ok then N.LogOnly("Could not restore GBR settings: " .. tostring(err)) end
+end
+
+local function StartTravel(fish)
+    local config = AutoGatherConfig()
+    S.gbrSaved = { precog = config.TimedNodePrecog, useAutoHook = config.UseAutoHook }
+    -- Without AutoHook, GBR walks to the spot and waits there instead of casting with its own preset.
+    assert(SetGbrTemporary(USE_AUTOHOOK, "false"), "GBR rejected the AutoHook setting")
+    SetPrecog(fish.Start - os.time() + 10)
+    local request = string.format('{"name":"Handler","items":[{"itemId":%d,"quantity":%d}],"exclusive":true,"countRetainers":false}',
+        fish.ItemId, BagCount(fish.ItemId) + 1)
+    local reply = tostring(N.CallIpc(GBR .. "AutoGather.StartList", STRING, { STRING }, request))
+    if not reply:find('"ok":true', 1, true) then
+        error(reply:match('"error":"(.-)"') or reply, 0)
+    end
+    S.ownsGbr = true
+end
+
+-- Returns true once GBR stands at the spot with Cast available.
+local function TravelToFish(fish)
+    local ok, err = pcall(StartTravel, fish)
+    if not ok then
+        RestoreGbr()
+        N.Log("GBR could not start: " .. tostring(err))
+        return false
+    end
+    local deadline = math.min(os.time() + C.BigFishTravelTimeout, fish.End)
+    local arrivedFor, previous, precogAt = 0, nil, os.time()
+    local arrived = false
+    while os.time() < deadline and not S.stopping do
+        local statusOk, status, running = pcall(function()
+            return tostring(N.CallIpc(GBR .. "GetAutoGatherStatusText", STRING, {})),
+                N.CallIpc(GBR .. "IsAutoGatherEnabled", BOOL, {}) == true
+        end)
+        if not statusOk or not running then
+            N.Log("GBR stopped before reaching the spot: " .. tostring(previous or status))
+            break
+        end
+        if status ~= previous then N.LogOnly("GBR: " .. status); previous = status end
+        -- GBR may still eat or repair after arriving, so wait for a settled status.
+        arrivedFor = status:find("^Fishing%.%.%.") and N.Free() and arrivedFor + 1 or 0
+        if arrivedFor >= 3 then arrived = true; break end
+        if os.time() - precogAt >= 15 then
+            precogAt = os.time()
+            pcall(SetPrecog, fish.Start - os.time() + 10)
+        end
+        N.Sleep(1)
+    end
+    if not arrived and os.time() >= deadline then N.Log("GBR did not reach the spot in time: " .. tostring(previous)) end
+    RestoreGbr()
+    N.Sleep(1)
+    return arrived
+end
+
+-- Fishing ------------------------------------------------------------------------------------------------
+
+local function IsFishing() return Svc.Condition[N.ConditionFlag.Fishing] == true end
+
+-- Gathering stays set while the rod is out, also between casts.
+local function RodOut() return IsFishing() or Svc.Condition[N.ConditionFlag.Gathering] == true end
+
+local function SelectedPreset()
+    local config = HookPresets()
+    local selected = tostring(config.SelectedGuid)
+    for preset in luanet.each(config.CustomPresets) do
+        if tostring(preset.UniqueId) == selected then return tostring(preset.PresetName) end
+    end
+    return ""
+end
+
+local function SetAutoStart(enabled)
+    N.CallIpc("AutoHook.SetAutoStartFishing", VOID, { BOOL }, enabled)
+end
+
+local function CastLine() N.CallIpc("AutoHook.StartFishing", VOID, {}) end
+
+local function RestoreAutoHook()
+    local saved = S.autoHookSaved
+    if not saved then return end
+    S.autoHookSaved = nil
+    pcall(function() IPC.AutoHook.SetPluginState(false) end)
+    pcall(SetAutoStart, saved.autoStart)
+    pcall(function() IPC.AutoHook.SetPreset(saved.preset) end)
+end
+
+local function StartAutoHook(preset)
+    S.autoHookSaved = {
+        preset = SelectedPreset(),
+        autoStart = N.CallIpc("AutoHook.GetAutoStartFishing", BOOL, {}) == true,
+    }
+    IPC.AutoHook.SetPreset(preset)
+    assert(SelectedPreset() == preset, "AutoHook did not select " .. preset)
+    IPC.AutoHook.SetPluginState(true)
+    SetAutoStart(true)
+    CastLine()
+end
+
+local function QuitFishing()
+    local started = os.time()
+    while RodOut() and os.time() - started < 90 do
+        -- Quit is refused while the line is out; Rest reels it in first.
+        if os.time() - started >= 4 then pcall(function() Actions.ExecuteAction(REST) end); N.Sleep(1) end
+        pcall(function() Actions.ExecuteAction(QUIT) end)
+        N.Sleep(2)
+    end
+    return N.WaitFor(N.Free, 15)
+end
+
+-- Safe to call at any time, including from OnStop, where yielding is not possible.
+function N.StopBigFish()
+    RestoreGbr()
+    RestoreAutoHook()
+end
+
+local function FishUntilDone(fish)
+    local ok, err = pcall(StartAutoHook, fish.Preset)
+    if not ok then
+        N.Log("AutoHook could not start: " .. tostring(err))
+        return 0
+    end
+    N.Log("AutoHook fishing with preset: " .. fish.Preset)
+    local before, count = BagCount(fish.ItemId), 0
+    local activeAt, restarts, previous = os.time(), 0, fish.Preset
+    while not S.stopping do
+        count = math.max(count, BagCount(fish.ItemId) - before)
+        if count >= fish.Missing then break end
+        local now = os.time()
+        if now >= fish.End + C.BigFishEndGrace then N.Log("Window over: " .. fish.Name); break end
+        local presetOk, preset = pcall(SelectedPreset)
+        if presetOk and preset ~= previous then N.LogOnly("AutoHook preset: " .. preset); previous = preset end
+        if IsFishing() then
+            activeAt = now
+        elseif now - activeAt >= C.BigFishIdleRestart then
+            if restarts >= 3 then N.Log("AutoHook stopped fishing for " .. fish.Name); break end
+            restarts, activeAt = restarts + 1, now
+            N.Log("AutoHook is idle; casting again")
+            pcall(CastLine)
+        end
+        N.Sleep(1)
+    end
+    return count
+end
+
+function N.RunBigFish(plan)
+    local fish = plan.Fish
+    S.activity = "BigFish"
+    cache.at = -math.huge
+    local window = fish.ItemId .. ":" .. fish.End
+    if not failures[window] then N.stats.bigFishAttempts = N.stats.bigFishAttempts + 1 end
+    local gearset = nil
+    pcall(function() gearset = Player.Gearset end)
+    N.Log("Big fish: " .. fish.Name .. ", window " .. N.FormatTime(fish.Start) .. "-" .. N.FormatTime(fish.End))
+
+    if TravelToFish(fish) then
+        skipUntil[fish.ItemId] = fish.End + 1
+        local count = FishUntilDone(fish)
+        RestoreAutoHook()
+        if not QuitFishing() then N.Log("Could not confirm that fishing ended") end
+        if count > 0 then
+            caught[fish.ItemId] = (caught[fish.ItemId] or 0) + count
+            N.stats.bigFishCaught = N.stats.bigFishCaught + count
+            N.stats.bigFishNames[#N.stats.bigFishNames + 1] = fish.Name
+            N.Log("Caught " .. fish.Name)
+        else
+            N.Log("Did not catch " .. fish.Name .. " this window")
+        end
+    else
+        -- One more try while the window lasts, then leave this window alone.
+        failures[window] = (failures[window] or 0) + 1
+        skipUntil[fish.ItemId] = failures[window] >= 2 and fish.End + 1 or os.time() + C.BigFishRetry
+    end
+
+    if S.stopping then return end
+    if gearset then
+        pcall(function() if gearset.IsValid and gearset.ClassJob ~= Player.Job.Id then gearset:Equip() end end)
+        N.Sleep(2)
+    end
+    N.ReturnToInn(true)
+    S.activity = "Idle"
+end
+end)()
+
+-- ============================================================
 -- Module: gates.lua
 -- ============================================================
 ;(function()
@@ -2844,6 +3451,7 @@ function N.MakeGatePlan(now, slot, name, travel)
         Slot = slot, Name = name, Latest = latest,
         ReadyAt = slot - travel - approach,
         ReserveAt = slot - C.SaucerTravel - approach,
+        EndsBy = slot + N.GateEntryDuration(name) + C.GateDuration,
     }
 end
 
@@ -2983,9 +3591,27 @@ function N.ConfigureSaucyIdle()
         end
     end
 end
+local SAUCY_GATE_NAMES={AirForceOne="AirForceOne",WindBlows="AnyWayTheWindBlows"}
+-- Whether Saucy's own settings allow this GATE; nil when the installed version does not say.
+function N.SaucyPlays(name)
+    local ok,chosen=pcall(function()
+        local method=N.GateType:GetMethod("IsChosen")
+        local Array=luanet.import_type("System.Array")
+        local args=Array.CreateInstance(N.FindType("System.Object"),1)
+        local gateType=nil
+        for parameter in luanet.each(method:GetParameters()) do gateType=parameter.ParameterType end
+        args:SetValue(luanet.import_type("System.Enum").Parse(gateType,SAUCY_GATE_NAMES[name]),0)
+        return method:Invoke(nil,args)
+    end)
+    if ok and type(chosen)=="boolean" then return chosen end
+    return nil
+end
+local function VersionOf(plugin) return plugin.." "..((N.pluginVersions or {})[plugin:lower()] or "?") end
 local function PhaseOrStatus(status)
     local phase=N.GatePhase()
-    if phase=="Waiting" or phase=="Bell" or phase=="Preparing" or phase=="Travel" or phase=="Joining" or phase=="Playing" or phase=="Tournament" or phase=="Resume" then
+    -- Retainer, VIP card and spare card trips happen between GATEs and end in Waiting too.
+    if phase=="Bell" or phase=="Cards" or phase=="VipCard" then return "Errand" end
+    if phase=="Waiting" or phase=="Preparing" or phase=="Travel" or phase=="Joining" or phase=="Playing" or phase=="Tournament" or phase=="Resume" then
         return phase
     end
     -- Fallback for an English client if the private field has changed.
@@ -3001,11 +3627,21 @@ function N.RunGate(plan)
     local slot,name=plan.Slot,plan.Name
     local s=N.stats
     s.gateAttempts=s.gateAttempts+1
-    local ok,err=pcall(N.ConfigureSaucyIdle)
+    local ok,err=pcall(function()
+        if N.plugins and N.plugins.saucy then N.ResolveSaucy() end
+        N.ConfigureSaucyIdle()
+    end)
     if not ok then
         N.RestoreSaucySettings()
-        s.gateMissed=s.gateMissed+1
+        N.RecordGateMiss("Saucy configuration failed")
         N.Log("Saucy Idle configuration failed: "..tostring(err))
+        S.activity="Idle"
+        return
+    end
+    if N.SaucyPlays(name)==false then
+        N.RestoreSaucySettings()
+        N.RecordGateMiss(name.." is off in Saucy")
+        N.Log(name.." is turned off in Saucy, or its automatic movement is; skipping this GATE")
         S.activity="Idle"
         return
     end
@@ -3013,7 +3649,7 @@ function N.RunGate(plan)
     N.Log("GATE: "..name.." at "..N.FormatTime(slot))
     if not N.GoToGoldSaucer(true) then
         N.RestoreSaucySettings()
-        s.gateMissed=s.gateMissed+1
+        N.RecordGateMiss("Gold Saucer not reached")
         N.Log("Could not reach Gold Saucer for GATE")
         S.activity="Idle"
         return
@@ -3021,7 +3657,7 @@ function N.RunGate(plan)
     local entryDeadline=slot+N.GateEntryDuration(name)-30
     if os.time()>=entryDeadline then
         N.RestoreSaucySettings()
-        s.gateMissed=s.gateMissed+1
+        N.RecordGateMiss("arrived too late")
         N.Log("GATE entry missed")
         S.activity="Idle"
         return
@@ -3031,11 +3667,12 @@ function N.RunGate(plan)
     local started,result=pcall(N.InvokeGateMethod, N.GateStart)
     if not started or result~=true then
         N.RestoreSaucySettings()
-        s.gateMissed=s.gateMissed+1
+        N.RecordGateMiss(started and "Saucy refused to start" or "Saucy start call failed")
         if not started then
             N.Log("Saucy start call failed: "..tostring(result))
         else
-            N.Log("Saucy refused to start: "..tostring(result))
+            N.Log("Saucy refused to start ("..VersionOf("Saucy")..", "..VersionOf("MappingTheRealm")
+                .."). Saucy's chat message gives the reason; Saucy 2.3 needs MappingTheRealm 2.0 or newer")
         end
         S.activity="Idle"
         return
@@ -3050,7 +3687,12 @@ function N.RunGate(plan)
         local phase=PhaseOrStatus(status)
         if status~=previousStatus then N.Log("Saucy status: "..status); previousStatus=status end
         if os.time()>=slot then
-            if status~=waitingStatus or (phase and phase~="Waiting") then attempted=true end
+            -- Saucy has several texts for Waiting, so the text only counts when the phase is unknown.
+            if phase then
+                if phase~="Waiting" and phase~="Errand" then attempted=true end
+            elseif status~=waitingStatus then
+                attempted=true
+            end
             if not entered and (phase=="Playing" or phase=="Resume" or (name=="AirForceOne" and Player.IsInDuty)) then
                 entered=true
                 s.gateEntered=s.gateEntered+1
@@ -3088,7 +3730,7 @@ function N.RunGate(plan)
         if name=="AirForceOne" then s.airForce=s.airForce+1 else s.windBlows=s.windBlows+1 end
         N.Log("GATE participation finished: "..name)
     else
-        s.gateMissed=s.gateMissed+1
+        N.RecordGateMiss(entered and "completion not confirmed" or attempted and "Saucy could not enter" or "Saucy never left for the GATE")
         N.Log("GATE completion not confirmed: "..name)
     end
     S.activity="Idle"
@@ -5656,6 +6298,7 @@ function N.Stop()
         S.ownsGate = false
     end
     if N.RestoreSaucySettings then pcall(N.RestoreSaucySettings) end
+    if N.StopBigFish then pcall(N.StopBigFish) end
     if C.EnableFishing then
         pcall(function()
             if not N.FishingRunning() then
@@ -5688,6 +6331,8 @@ end
 
 -- This order breaks ties and supplies the default priorities (1 is highest, 0 disables).
 local activities = {
+    { key = "BigFish", label = "Big Fish", plugins = {"GatherBuddyReborn", "AutoHook", "Lifestream"},
+      plan = N.PlanBigFish, run = N.RunBigFish },
     { key = "Gates", label = "GATEs", plugins = {"Saucy", "MappingTheRealm", "vnavmesh"},
       plan = N.PlanGate, run = N.RunGate },
     { key = "Fishing", label = "Ocean Fishing", plugins = {"AutoHook", "Lifestream", "vnavmesh"}, plan = N.PlanFishing,
@@ -5724,9 +6369,13 @@ local function SessionActivities()
 end
 
 local function CheckPlugins(ordered)
-    N.plugins = {}
+    N.plugins, N.pluginVersions = {}, {}
     for plugin in luanet.each(Svc.PluginInterface.InstalledPlugins) do
-        if plugin.IsLoaded then N.plugins[tostring(plugin.InternalName):lower()] = true end
+        if plugin.IsLoaded then
+            local name = tostring(plugin.InternalName):lower()
+            N.plugins[name] = true
+            N.pluginVersions[name] = tostring(plugin.Version)
+        end
     end
     for _, activity in ipairs(ordered) do
         for _, name in ipairs(activity.plugins) do
@@ -5746,7 +6395,8 @@ local function BreakReady(now, deadline)
 end
 
 -- Timed events compete when ready. Filler must finish before the next higher-ranked departure.
--- Breaks never overlap any enabled timed event (GATE or ocean fishing), regardless of priority order.
+-- Breaks never overlap any enabled timed event (big fish, GATE or ocean fishing), regardless of priority order.
+-- Big fish windows are rare, so a lower-ranked timed event that would run into one is passed over.
 function N.ChooseActivity(ordered, now)
     local plans = {}
     local breakDeadline = math.huge
@@ -5761,13 +6411,16 @@ function N.ChooseActivity(ordered, now)
             end
         end
     end
-    local reserveAt = math.huge
+    local reserveAt, protectAt = math.huge, math.huge
     for i, activity in ipairs(ordered) do
         local plan = plans[i]
         if plan then
             if plan.ReadyAt then
-                if now >= plan.ReadyAt then return activity, plan end
-                reserveAt = math.min(reserveAt, plan.ReserveAt)
+                if (plan.EndsBy or now) <= protectAt then
+                    if now >= plan.ReadyAt then return activity, plan end
+                    reserveAt = math.min(reserveAt, plan.ReserveAt)
+                    if plan.Protect then protectAt = math.min(protectAt, plan.ReserveAt) end
+                end
             elseif now + plan.Duration + C.SafetyBuffer <= reserveAt then
                 if BreakReady(now, breakDeadline) then return rest, { Deadline = breakDeadline } end
                 if reserveAt < math.huge then plan.Deadline = reserveAt end
@@ -5798,6 +6451,7 @@ function N.Start()
     assert(not N.FishingRunning(), "AutoHook already running a trip")
     assert(not N.GateRunning(), "Saucy GATE runner already active")
     assert(not N.ARBusy(), "AutoRetainer already busy")
+    N.InitializeBigFish()
     if N.plugins.autoretainer then
         assert(not IPC.AutoRetainer.GetMultiModeEnabled(), "Disable AutoRetainer multi-mode")
     end

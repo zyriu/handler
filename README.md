@@ -1,6 +1,6 @@
 # Handler
 
-Handler is a Something Need Doing (SND) macro for Final Fantasy XIV. Choose a session’s activities in SND’s macro settings. Handler can run two Gold Saucer GATEs (Air Force One and Any Way the Wind Blows), board ocean fishing voyages, collect retainer ventures (with optional post-retainer inventory cleanup), and farm Heaven-on-High (HoH) hoards.
+Handler is a Something Need Doing (SND) macro for Final Fantasy XIV. Choose a session’s activities in SND’s macro settings. Handler can catch timed big fish from your GatherBuddy Reborn list with your own AutoHook presets, run two Gold Saucer GATEs (Air Force One and Any Way the Wind Blows), board ocean fishing voyages, collect retainer ventures (with optional post-retainer inventory cleanup), and farm Heaven-on-High (HoH) hoards.
 
 ## Install
 
@@ -24,11 +24,27 @@ git config core.hooksPath .githooks
 
 ## Session priorities
 
-Each activity has a priority number from `1` (highest) to `9`, with `0` disabling it (`GatesPriority`, `FishingPriority`, `RetainersPriority`, `HoHPriority`). For example, setting `GatesPriority` to `0`, `RetainersPriority` to `0`, `FishingPriority` to `1`, and `HoHPriority` to `2` disables GATEs and retainers, gives Ocean Fishing highest priority, and runs HoH second. Ties follow the default order of GATEs, Fishing, Retainers, HoH. Handler reads settings at startup and prints the activity order. A missing plugin skips the affected activities for that session.
+Each activity has a priority number from `1` (highest) to `9`, with `0` disabling it (`BigFishPriority`, `GatesPriority`, `FishingPriority`, `RetainersPriority`, `HoHPriority`). For example, setting `GatesPriority` to `0`, `RetainersPriority` to `0`, `FishingPriority` to `1`, and `HoHPriority` to `2` disables GATEs and retainers, gives Ocean Fishing highest priority, and runs HoH second. Ties follow the default order of Big Fish, GATEs, Fishing, Retainers, HoH. Handler reads settings at startup and prints the activity order. A missing plugin skips the affected activities for that session.
 
 When two event windows overlap, the higher-ranked activity gets the next departure. If fishing is open and a higher-ranked GATE is still in the future, Handler can board and finish the voyage. Each time the character becomes free, Handler checks the windows again. An always-ready HoH ranked first can occupy the whole session.
 
 Lower-ranked HoH attempts and retainer visits must fit before higher-ranked events, including travel and the safety buffer. Pending breaks run between activities when they fit. Enable breaks and achievement tracking independently in the macro settings.
+
+## Big fish
+
+Set `BigFishPriority` above `0` to have Handler catch the timed fish on your active GatherBuddy Reborn (GBR) auto-gather lists. It is off by default; `1` is recommended because the windows are rare. For each fish, Handler:
+
+1. Reads its next window from GBR, including the windows of its intuition and mooch fish, and skips fish you already have enough of.
+2. Leaves early enough for travel and prep. A lower-ranked GATE or voyage that would run into the departure is passed over.
+3. Lets GBR travel to the spot with GBR's own AutoHook use temporarily switched off, then stops GBR and restores its settings.
+4. Selects your AutoHook preset and starts fishing. AutoHook does the rest, including switching between staged presets.
+5. Stops when the fish is caught or the window is over, restores your AutoHook preset, and returns to the inn.
+
+**Preset names.** The preset, or the folder holding its stages, must be named after the fish (or its item ID): `The Ruby Dragon`, or `The Ruby Dragon - 1 - Angler Stacks`, `The Ruby Dragon - 2 - ...`. Handler starts the lowest-numbered stage; your presets must switch to the later ones and pick the bait. A fish without a matching preset is skipped and named in the log.
+
+**Prep time** is estimated from the number of stages, intuition fish and mooches, up to 15 minutes. To set it exactly, add the fish to `BigFishPrepOverrides` in `config.lua` (in seconds) and rebuild, or edit the same table in the bundled `Handler.lua`.
+
+Spearfishing, ocean fish and fish without a window are ignored. GBR must have auto-gather stopped when Handler starts, a navigation plugin, a Fisher gearset, and its fish data collection option enabled, which it requires for fishing. Keep bait stocked.
 
 ## Required configuration
 
@@ -55,6 +71,7 @@ Lower-ranked HoH attempts and retainer visits must fit before higher-ranked even
 | `cleanup.lua` | Post-retainer handoff to the local `Clean Inventory` SND macro |
 | `retainers.lua` | Bell and AutoRetainer handoff |
 | `fishing.lua` | Ocean-fishing scheduling and AutoHook handoff |
+| `bigfish.lua` | Big fish windows, GBR travel, AutoHook preset handoff |
 | `gates.lua` | Saucy prediction, scheduling, runner and observed phase tracking |
 | `hoh.lua` | Heaven-on-High entry, hoard search, exit, and result tracking |
 | `scheduler.lua` | Startup, priority loop, cleanup |
@@ -63,7 +80,7 @@ Lower-ranked HoH attempts and retainer visits must fit before higher-ranked even
 
 When you stop Handler normally in SND, it prints the session report in game chat and logs a copy to Dalamud's log (`/xllog`).
 
-The report includes elapsed time, GATE entries and finishes, fishing trips boarded and returned, HoH attempts and hoards per hour, and time on break. GATE and fishing totals reflect observed participation and return.
+The report includes elapsed time, GATE entries and finishes, reasons for missed GATEs, big fish caught, fishing trips boarded and returned, HoH attempts and hoards per hour, and time on break. GATE and fishing totals reflect observed participation and return.
 
 **Quick Explorations completed** counts each retainer separately. With Retainers selected, Handler checks AutoRetainer at startup, at bell visits, periodically between activities, and on stop. A Quick Exploration counts when its timer has expired and the retainer is observed idle or on a new assignment. A venture already waiting at startup counts when collected during the run. If retainer data is unavailable, the report labels the count as partial or unavailable. A crash or forced termination may prevent the report from being written.
 

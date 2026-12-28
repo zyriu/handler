@@ -1,10 +1,12 @@
 -- All timing budgets are in seconds.
 Handler = Handler or {}
 Handler.CFG = {
+    BigFishPriority = 0, -- opt-in
     GatesPriority = 1,
     FishingPriority = 2,
     RetainersPriority = 3,
     HoHPriority = 4,
+    EnableBigFish = false,
     EnableFishing = true,
     EnableGates = true,
     EnableRetainers = true,
@@ -32,6 +34,23 @@ Handler.CFG = {
     WindLead = 20,
     FishingLatest = 780,
     FishingTimeout = 3600,
+    FishingVoyage = 1620, -- boarding queue, voyage and return
+    GateDuration = 300,   -- play time and exit after entry closes
+    BigFishTravel = 120,          -- expected trip to the fishing spot
+    BigFishTravelTimeout = 360,
+    BigFishRetry = 60,
+    BigFishRefresh = 60,          -- how often the GBR list is read again
+    BigFishMinWindow = 60,        -- skip windows with less time left than this
+    BigFishEndGrace = 10,
+    BigFishIdleRestart = 45,
+    -- Prep before the window is estimated from the preset stages and intuition fish.
+    BigFishBasePrep = 60,
+    BigFishStagePrep = 240,       -- per AutoHook preset stage before the last
+    BigFishPredatorPrep = 45,     -- per intuition fish
+    BigFishMoochPrep = 60,
+    BigFishMaxPrep = 900,
+    -- Exact prep in seconds by fish name or item ID, for example { ["The Ruby Dragon"] = 720 }.
+    BigFishPrepOverrides = {},
     RetainerBudget = 70,
     RetainerTimeout = 180,
     RetainerRetry = 300,
@@ -76,7 +95,7 @@ Handler.CFG = {
     GMAlertKillGame = false,
     GMScanInterval = 0.5,
 }
-Handler.VERSION = "0.3.7"
+Handler.VERSION = "0.4.0"
 
 function Handler.ReadSessionToggle(key, fallback)
     local ok, value = pcall(function() return Config.GetBool(key, fallback) end)

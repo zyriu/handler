@@ -24,7 +24,7 @@ local function makeEnv(settings)
     env.Svc = {
         Objects = { LocalPlayer = localPlayer, [1] = localPlayer },
         ClientState = { TerritoryType = 613 },
-        PluginInterface = { InstalledPlugins = {
+        PluginInterface = { ConfigDirectory = { FullName = "." }, InstalledPlugins = {
             { IsLoaded = true, InternalName = "vnavmesh" },
             { IsLoaded = true, InternalName = "AutoHook" },
             { IsLoaded = true, InternalName = "AutoRetainer" },
@@ -90,9 +90,12 @@ local function makeEnv(settings)
     end
 
     local function loadModule(file) assert(loadfile(file, "t", env))() end
-    for _, file in ipairs({"config", "core", "stats", "gm", "achievements", "breaks", "cleanup", "retainers", "fishing", "gates", "hoh", "scheduler"}) do
+    for _, file in ipairs({"config", "core", "stats", "gm", "achievements", "breaks", "cleanup", "retainers", "fishing", "bigfish", "gates", "hoh"}) do
         loadModule(file .. ".lua")
     end
+    -- The scheduler keeps the run functions it sees while loading, so route HoH through a replaceable one.
+    env.Handler.RunHoH = function(...) return env.Handler.TestRunHoH(...) end
+    loadModule("scheduler.lua")
 
     local h = env.Handler
     h.FindType = function() return nil end -- route ExecuteChatCommand through Svc.Commands in tests
@@ -145,8 +148,10 @@ do
     h.MuteGame = function() h.state.muted = true end
     h.RestoreSound = function() h.state.muted = false end
 
-    local hohRuns = 0
-    h.RunHoH = function()
+    local hohRuns, bigFishStops = 0, 0
+    h.InitializeHoH = function() end
+    h.TestRunHoH = function()
+        h.StopBigFish = function() bigFishStops = bigFishStops + 1 end
         hohRuns = hohRuns + 1
         gateRunning = true
         advance(1)
@@ -159,6 +164,7 @@ do
     -- Start() must return cleanly (no unhandled Lua error!).
     h.Start()
     assert(hohRuns == 1)
+    assert(bigFishStops >= 1, "GBR and AutoHook settings must be restored on a GM stop")
     assert(h.state.gmTriggered == true and h.state.stopping == true and h.state.started == false)
     assert(h.state.muted == false, "Game sound must be restored")
     assert(events.gateStops == 1 and events.vnavStops >= 1 and events.hohStops >= 1 and events.cleanupStops == 1)

@@ -36,6 +36,7 @@ function N.MakeGatePlan(now, slot, name, travel)
         Slot = slot, Name = name, Latest = latest,
         ReadyAt = slot - travel - approach,
         ReserveAt = slot - C.SaucerTravel - approach,
+        EndsBy = slot + N.GateEntryDuration(name) + C.GateDuration,
     }
 end
 
@@ -175,9 +176,27 @@ function N.ConfigureSaucyIdle()
         end
     end
 end
+local SAUCY_GATE_NAMES={AirForceOne="AirForceOne",WindBlows="AnyWayTheWindBlows"}
+-- Whether Saucy's own settings allow this GATE; nil when the installed version does not say.
+function N.SaucyPlays(name)
+    local ok,chosen=pcall(function()
+        local method=N.GateType:GetMethod("IsChosen")
+        local Array=luanet.import_type("System.Array")
+        local args=Array.CreateInstance(N.FindType("System.Object"),1)
+        local gateType=nil
+        for parameter in luanet.each(method:GetParameters()) do gateType=parameter.ParameterType end
+        args:SetValue(luanet.import_type("System.Enum").Parse(gateType,SAUCY_GATE_NAMES[name]),0)
+        return method:Invoke(nil,args)
+    end)
+    if ok and type(chosen)=="boolean" then return chosen end
+    return nil
+end
+local function VersionOf(plugin) return plugin.." "..((N.pluginVersions or {})[plugin:lower()] or "?") end
 local function PhaseOrStatus(status)
     local phase=N.GatePhase()
-    if phase=="Waiting" or phase=="Bell" or phase=="Preparing" or phase=="Travel" or phase=="Joining" or phase=="Playing" or phase=="Tournament" or phase=="Resume" then
+    -- Retainer, VIP card and spare card trips happen between GATEs and end in Waiting too.
+    if phase=="Bell" or phase=="Cards" or phase=="VipCard" then return "Errand" end
+    if phase=="Waiting" or phase=="Preparing" or phase=="Travel" or phase=="Joining" or phase=="Playing" or phase=="Tournament" or phase=="Resume" then
         return phase
     end
     -- Fallback for an English client if the private field has changed.
@@ -193,11 +212,21 @@ function N.RunGate(plan)
     local slot,name=plan.Slot,plan.Name
     local s=N.stats
     s.gateAttempts=s.gateAttempts+1
-    local ok,err=pcall(N.ConfigureSaucyIdle)
+    local ok,err=pcall(function()
+        if N.plugins and N.plugins.saucy then N.ResolveSaucy() end
+        N.ConfigureSaucyIdle()
+    end)
     if not ok then
         N.RestoreSaucySettings()
-        s.gateMissed=s.gateMissed+1
+        N.RecordGateMiss("Saucy configuration failed")
         N.Log("Saucy Idle configuration failed: "..tostring(err))
+        S.activity="Idle"
+        return
+    end
+    if N.SaucyPlays(name)==false then
+        N.RestoreSaucySettings()
+        N.RecordGateMiss(name.." is off in Saucy")
+        N.Log(name.." is turned off in Saucy, or its automatic movement is; skipping this GATE")
         S.activity="Idle"
         return
     end
@@ -205,7 +234,7 @@ function N.RunGate(plan)
     N.Log("GATE: "..name.." at "..N.FormatTime(slot))
     if not N.GoToGoldSaucer(true) then
         N.RestoreSaucySettings()
-        s.gateMissed=s.gateMissed+1
+        N.RecordGateMiss("Gold Saucer not reached")
         N.Log("Could not reach Gold Saucer for GATE")
         S.activity="Idle"
         return
@@ -213,7 +242,7 @@ function N.RunGate(plan)
     local entryDeadline=slot+N.GateEntryDuration(name)-30
     if os.time()>=entryDeadline then
         N.RestoreSaucySettings()
-        s.gateMissed=s.gateMissed+1
+        N.RecordGateMiss("arrived too late")
         N.Log("GATE entry missed")
         S.activity="Idle"
         return
@@ -223,11 +252,12 @@ function N.RunGate(plan)
     local started,result=pcall(N.InvokeGateMethod, N.GateStart)
     if not started or result~=true then
         N.RestoreSaucySettings()
-        s.gateMissed=s.gateMissed+1
+        N.RecordGateMiss(started and "Saucy refused to start" or "Saucy start call failed")
         if not started then
             N.Log("Saucy start call failed: "..tostring(result))
         else
-            N.Log("Saucy refused to start: "..tostring(result))
+            N.Log("Saucy refused to start ("..VersionOf("Saucy")..", "..VersionOf("MappingTheRealm")
+                .."). Saucy's chat message gives the reason; Saucy 2.3 needs MappingTheRealm 2.0 or newer")
         end
         S.activity="Idle"
         return
@@ -242,7 +272,12 @@ function N.RunGate(plan)
         local phase=PhaseOrStatus(status)
         if status~=previousStatus then N.Log("Saucy status: "..status); previousStatus=status end
         if os.time()>=slot then
-            if status~=waitingStatus or (phase and phase~="Waiting") then attempted=true end
+            -- Saucy has several texts for Waiting, so the text only counts when the phase is unknown.
+            if phase then
+                if phase~="Waiting" and phase~="Errand" then attempted=true end
+            elseif status~=waitingStatus then
+                attempted=true
+            end
             if not entered and (phase=="Playing" or phase=="Resume" or (name=="AirForceOne" and Player.IsInDuty)) then
                 entered=true
                 s.gateEntered=s.gateEntered+1
@@ -280,7 +315,7 @@ function N.RunGate(plan)
         if name=="AirForceOne" then s.airForce=s.airForce+1 else s.windBlows=s.windBlows+1 end
         N.Log("GATE participation finished: "..name)
     else
-        s.gateMissed=s.gateMissed+1
+        N.RecordGateMiss(entered and "completion not confirmed" or attempted and "Saucy could not enter" or "Saucy never left for the GATE")
         N.Log("GATE completion not confirmed: "..name)
     end
     S.activity="Idle"

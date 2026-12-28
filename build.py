@@ -23,6 +23,7 @@ MODULES = [
     "cleanup.lua",
     "retainers.lua",
     "fishing.lua",
+    "bigfish.lua",
     "gates.lua",
     "hoh.lua",
     "scheduler.lua",
