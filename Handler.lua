@@ -1,7 +1,7 @@
 --[=====[
 [[SND Metadata]]
 author: Handler
-version: 0.4.1
+version: 0.4.2
 description: Modular big fish, ocean fishing, GATEs, retainers, inventory cleanup and HoH scheduler
 plugin_dependencies: []
 dependencies: []
@@ -195,7 +195,7 @@ Handler.CFG = {
     GMAlertKillGame = false,
     GMScanInterval = 0.5,
 }
-Handler.VERSION = "0.4.1"
+Handler.VERSION = "0.4.2"
 
 function Handler.ReadSessionToggle(key, fallback)
     local ok, value = pcall(function() return Config.GetBool(key, fallback) end)
@@ -2881,6 +2881,12 @@ local function WarnOnce(key, message)
     N.Log(message)
 end
 
+-- NLua's tostring() appends ": <hash code>" to .NET objects such as Guid, so ask the object itself.
+local function Text(value)
+    if type(value) == "userdata" or type(value) == "table" then return tostring(value:ToString()) end
+    return tostring(value)
+end
+
 -- Plugin access ------------------------------------------------------------------------------------------
 
 local function MethodNamed(t, name, accept)
@@ -3040,12 +3046,12 @@ local function ReadPresets()
     for preset in luanet.each(config.CustomPresets) do
         local entry = { name = tostring(preset.PresetName) }
         presets[#presets + 1] = entry
-        byId[tostring(preset.UniqueId)] = entry.name
+        byId[Text(preset.UniqueId)] = entry.name
     end
     for folder in luanet.each(config.Folders) do
         local entry = { name = tostring(folder.FolderName), presets = {} }
         for id in luanet.each(folder.PresetIds) do
-            local name = byId[tostring(id)]
+            local name = byId[Text(id)]
             if name then entry.presets[#entry.presets + 1] = name end
         end
         folders[#folders + 1] = entry
@@ -3106,7 +3112,7 @@ end
 local function ReadFish(item, quantity, presets, folders, now)
     local itemId = math.floor(tonumber(item.ItemId))
     if item.IsSpearFish or item.OceanFish then return nil end
-    local name = tostring(item.Name)
+    local name = Text(item.Name)
     local names = { name }
     pcall(function()
         local localized = tostring(item.Name[GbrStatic("Language")])
@@ -3314,9 +3320,9 @@ local function RodOut() return IsFishing() or Svc.Condition[N.ConditionFlag.Gath
 
 local function SelectedPreset()
     local config = HookPresets()
-    local selected = tostring(config.SelectedGuid)
+    local selected = Text(config.SelectedGuid)
     for preset in luanet.each(config.CustomPresets) do
-        if tostring(preset.UniqueId) == selected then return tostring(preset.PresetName) end
+        if Text(preset.UniqueId) == selected then return tostring(preset.PresetName) end
     end
     return ""
 end
@@ -3342,7 +3348,8 @@ local function StartAutoHook(preset)
         autoStart = N.CallIpc("AutoHook.GetAutoStartFishing", BOOL, {}) == true,
     }
     IPC.AutoHook.SetPreset(preset)
-    assert(SelectedPreset() == preset, "AutoHook did not select " .. preset)
+    local selected = SelectedPreset()
+    assert(selected == preset, "AutoHook did not select " .. preset .. " (selected: " .. selected .. ")")
     IPC.AutoHook.SetPluginState(true)
     SetAutoStart(true)
     CastLine()
@@ -3365,11 +3372,12 @@ function N.StopBigFish()
     RestoreAutoHook()
 end
 
+-- Returns the number caught, or nil if AutoHook never started.
 local function FishUntilDone(fish)
     local ok, err = pcall(StartAutoHook, fish.Preset)
     if not ok then
         N.Log("AutoHook could not start: " .. tostring(err))
-        return 0
+        return nil
     end
     N.Log("AutoHook fishing with preset: " .. fish.Preset)
     local before, count = BagCount(fish.ItemId), 0
@@ -3404,11 +3412,14 @@ function N.RunBigFish(plan)
     pcall(function() gearset = Player.Gearset end)
     N.Log("Big fish: " .. fish.Name .. ", window " .. N.FormatTime(fish.Start) .. "-" .. N.FormatTime(fish.End))
 
+    local count = nil
     if TravelToFish(fish) then
-        skipUntil[fish.ItemId] = fish.End + 1
-        local count = FishUntilDone(fish)
+        count = FishUntilDone(fish)
         RestoreAutoHook()
         if not QuitFishing() then N.Log("Could not confirm that fishing ended") end
+    end
+    if count then
+        skipUntil[fish.ItemId] = fish.End + 1
         if count > 0 then
             caught[fish.ItemId] = (caught[fish.ItemId] or 0) + count
             N.stats.bigFishCaught = N.stats.bigFishCaught + count

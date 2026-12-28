@@ -4,6 +4,13 @@ local function each(items)
     return function() i = i + 1; return items[i] end
 end
 
+-- Like NLua: tostring() on a .NET object appends its hash code, only ToString() is clean.
+local function net(text, fields)
+    local object = fields or {}
+    object.ToString = function() return text end
+    return setmetatable(object, { __tostring = function() return text .. ": 12345" end })
+end
+
 local function makeEnv()
     local env = setmetatable({}, { __index = _G })
     local now = 10000
@@ -135,7 +142,7 @@ local function run(options)
     local maxPrecog, bags, fishing, startedAt = 0, 0, false, nil
     local fish = {
         ItemId = 42, IsSpearFish = false, OceanFish = false, Predators = {}, Mooches = {},
-        Name = setmetatable({}, { __index = function() return "Test Whale" end, __tostring = function() return "Test Whale" end }),
+        Name = net("Test Whale", { en = "Test Whale" }),
         FishingSpots = { { Territory = "zone", Spearfishing = false } },
         GetType = function() return { Name = "Fish" } end,
     }
@@ -167,14 +174,15 @@ local function run(options)
         return name
     end
     local hook = { SelectedGuid = "old", Folders = {}, CustomPresets = {
-        { UniqueId = "old", PresetName = "Everyday" }, { UniqueId = "w", PresetName = "Test Whale" } } }
+        { UniqueId = net("old"), PresetName = "Everyday" }, { UniqueId = net("w"), PresetName = "Test Whale" } } }
     if options.noPreset then hook.CustomPresets[2] = nil end
     h.AutoHookConfigType = { GetProperty = function() return static({ HookPresets = hook }) end }
     env.IPC.AutoHook = {
         SetPluginState = function(v) note("plugin:" .. tostring(v)) end,
         SetPreset = function(name)
             note("preset:" .. name); hook.SelectedGuid = ""
-            for _, p in ipairs(hook.CustomPresets) do if p.PresetName == name then hook.SelectedGuid = p.UniqueId end end
+            if options.selectFails and name ~= "Everyday" then return end
+            for _, p in ipairs(hook.CustomPresets) do if p.PresetName == name then hook.SelectedGuid = p.UniqueId:ToString() end end
         end,
     }
     local gbrOn = false
@@ -255,6 +263,14 @@ do
     assert(again, "one retry is allowed")
     r.h.RunBigFish(again)
     assert(r.h.PlanBigFish(r.now + 200) == nil and r.h.stats.bigFishAttempts == 1)
+end
+-- AutoHook failing to start is not a missed catch: settings are restored and the window gets one retry.
+do
+    local r = run({ selectFails = true })
+    local log = table.concat(r.logs, "\n")
+    assert(log:find("AutoHook did not select Test Whale", 1, true) and not log:find("Did not catch", 1, true))
+    assert(r.hook.SelectedGuid == "old" and not r.calls:find("cast", 1, true))
+    assert(r.h.PlanBigFish(r.now + 61), "one retry is allowed")
 end
 -- An abort mid-travel or mid-fishing leaves cleanup to StopBigFish, which must not yield.
 for _, at in ipairs({ 10830, 11050 }) do
